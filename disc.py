@@ -106,10 +106,38 @@ def archive_index(path):
             previous_end = offset + size
 
 
+def prepare_movies(archive, rows, folder):
+    """Make seekable input for the native decoder outside the virtual disc."""
+    count = 0
+    with archive.open("rb") as stream:
+        for key, offset, size, magic in rows:
+            if magic != b"PSMF".hex():
+                continue
+            stream.seek(offset)
+            header = stream.read(2048)
+            if (size < 2048 or len(header) != 2048 or header[:8] != b"PSMF0014"
+                    or struct.unpack_from(">II", header, 8) != (2048, size - 2048)):
+                raise ValueError(f"Cabecera de vídeo incorrecta: {key}")
+            sha = hashlib.sha256(header)
+            remaining = size - 2048
+            while remaining:
+                data = stream.read(min(BLOCK, remaining))
+                if not data:
+                    raise ValueError(f"Vídeo truncado: {key}")
+                sha.update(data)
+                remaining -= len(data)
+            info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
+            copy_extent(stream, folder / f"{offset}.pmf", info)
+            count += 1
+    return count
+
+
 def index_disc():
-    rows = list(archive_index(DISC / "PSP_GAME/USRDIR/ALL.PSP"))
+    archive = DISC / "PSP_GAME/USRDIR/ALL.PSP"
+    rows = list(archive_index(archive))
+    movies = prepare_movies(archive, rows, BUILD / "movies")
     with (BUILD / "archive.csv").open("w", encoding="ascii", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["id", "offset", "size", "header_hex"])
         writer.writerows(rows)
-    print(f"ALL.PSP · {len(rows)} recursos sin solapamientos · build/archive.csv")
+    print(f"ALL.PSP · {len(rows)} recursos sin solapamientos · {movies} vídeos · build/archive.csv")

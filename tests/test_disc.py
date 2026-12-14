@@ -66,3 +66,18 @@ class DiscTests(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     list(port.archive_index(self.iso))
+
+    def test_movies_with_equal_headers_remain_distinct_and_can_be_repaired(self):
+        header = (b"PSMF0014" + struct.pack(">II", 2048, 2048)).ljust(2048, b"\0")
+        first = header + b"A" * 2048
+        second = header + b"B" * 2048
+        self.iso.write_bytes(bytes(2048) + first + second)
+        rows = [("one", 2048, 4096, b"PSMF".hex()), ("two", 6144, 4096, b"PSMF".hex())]
+        self.assertEqual(port.prepare_movies(self.iso, rows, self.disc), 2)
+        self.assertEqual((self.disc / "2048.pmf").read_bytes(), first)
+        target = self.disc / "6144.pmf"
+        target.write_bytes(first)
+        port.prepare_movies(self.iso, rows, self.disc)
+        self.assertEqual(target.read_bytes(), second)
+        with self.assertRaises(ValueError):
+            port.prepare_movies(self.iso, [("bad", 2048, 8192, b"PSMF".hex())], self.disc)
