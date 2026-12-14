@@ -142,26 +142,43 @@ def check_profile(work, name):
             raise ValueError("El nombre no se ha guardado en el perfil de prueba.")
 
 
-def smoke(target, timeout, profile=False, name="Jugador"):
+def check_gameplay(output):
+    """Require hardware-transformed 3D draws, ATRAC3 decode and clean disc reads."""
+    if not re.search(r"^GE DirectX12:.*\bhw_draws=[1-9]\d*\b", output, re.MULTILINE):
+        raise ValueError("No se han registrado llamadas 3D por hardware en DirectX 12.")
+    if not re.search(r'^\[atrac\] decoder opened id-source="[^"]+\.at3"', output, re.MULTILINE):
+        raise ValueError("No se ha comprobado la decodificación de pistas ATRAC3.")
+    if not re.search(r"^\[disc-read-summary\] .*zero_filled=0 .*open_failures=0\b", output, re.MULTILINE):
+        raise ValueError("Se detectaron lecturas incompletas o errores al cargar el mundo.")
+
+
+def smoke(target, timeout, profile=False, gameplay=False, name="Jugador"):
     check_install()
-    if profile:
+    if gameplay:
+        target = 4600
+        timeout = max(timeout, 150)
+    elif profile:
         target = 3450
     run_dir = Path(tempfile.mkdtemp(prefix="boot-", dir=BUILD))
     log = run_dir / "boot.log"
     print(f"Prueba sin ventana · {log}", flush=True)
     env = {**os.environ, "PSPRECOMP_STOP_VBLANK": str(target), "PSPRECOMP_MPEG_DIAG": "1",
-           "PSPRECOMP_IO_DIAG": "1", "PSPRECOMP_HLE_HISTOGRAM": "1",
+           "PSPRECOMP_ATRAC_DIAG": "1", "PSPRECOMP_IO_DIAG": "1", "PSPRECOMP_HLE_HISTOGRAM": "1",
            "PSPRECOMP_DX12_GE_READBACK": "1", "PSPRECOMP_GE_GPU_DUMP_DIR": str(run_dir),
            "PSPRECOMP_GE_GPU_DUMP_EVERY": str(max(1, target // 6)),
            "PSPRECOMP_TRACE_ON_ERROR": "1", "PSPRECOMP_PORT_INPUT": "0"}
-    if profile:
+    if profile or gameplay:
         # A fresh virtual stick opens the profile chooser after the warning.
         # Confirm, move down to Create, accept the name, then confirm saving.
+        # In gameplay mode, also press Continue and skip the intro movie into 3D NYC.
         env = {k: v for k, v in env.items() if not k.startswith("PSPRECOMP_CTRL_PULSE")
                and k != "PSPRECOMP_PAD_FILE"}
         env.update(PSPRECOMP_FRAME_LIMIT="0", DRIVER76_PROFILE_NAME=name)
-        for suffix, start, button in [("", 2500, "0x4000"), ("2", 2880, "0x40"),
-                                      ("3", 3080, "0x4000"), ("4", 3340, "0x4000")]:
+        pulses = [("", 2500, "0x4000"), ("2", 2880, "0x40"),
+                  ("3", 3080, "0x4000"), ("4", 3340, "0x4000")]
+        if gameplay:
+            pulses.extend([("5", 3610, "0x4000"), ("6", 3900, "0x4000")])
+        for suffix, start, button in pulses:
             prefix = "PSPRECOMP_CTRL_PULSE" + suffix
             env[prefix + "_BUTTONS"] = button
             env[prefix + "_START_VBLANK"] = str(start)
@@ -198,9 +215,12 @@ def smoke(target, timeout, profile=False, name="Jugador"):
         if target >= 120:
             frames = check_frames(run_dir, output)
             print(f"Vídeo decodificado y {frames} capturas distintas con contenido.")
-        if profile:
+        if profile or gameplay:
             check_profile(work, name)
             print("Perfil temporal verificado, incluido el nombre en UTF-16.")
+        if gameplay:
+            check_gameplay(output)
+            print("Escena 3D por hardware en DirectX 12 y audio ATRAC3 verificados.")
     print(f"Se alcanzaron {target} VBlank.")
 
 
@@ -213,12 +233,14 @@ def main():
     checks.add_argument("--vblanks", type=int, default=120)
     checks.add_argument("--test-profile", action="store_true",
                         help="Confirma el aviso, crea y comprueba un perfil temporal en 3450 VBlank.")
+    checks.add_argument("--test-gameplay", action="store_true",
+                        help="Crea un perfil, salta la intro y verifica el renderizado 3D y audio ATRAC3 en 4600 VBlank.")
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--profile-name", default="Jugador",
                         help="Nombre para el teclado virtual al crear un perfil.")
     args = parser.parse_args()
-    if args.test_profile and args.action != "smoke":
-        parser.error("--test-profile requiere la acción smoke.")
+    if (args.test_profile or args.test_gameplay) and args.action != "smoke":
+        parser.error("--test-profile y --test-gameplay requieren la acción smoke.")
     if min(args.jobs, args.vblanks, args.timeout) < 1:
         parser.error("Se necesitan valores positivos.")
     if not 1 <= len(args.profile_name.strip()) <= 19 or any(
@@ -232,7 +254,7 @@ def main():
         if args.action == "build":
             build(args.jobs)
     elif args.action == "smoke":
-        smoke(args.vblanks, args.timeout, args.test_profile, args.profile_name.strip())
+        smoke(args.vblanks, args.timeout, args.test_profile, args.test_gameplay, args.profile_name.strip())
     else:
         check_install()
         env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip()}

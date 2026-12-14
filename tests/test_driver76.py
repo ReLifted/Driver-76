@@ -44,3 +44,19 @@ class BootTests(unittest.TestCase):
             port.check_profile(path, name)
             with self.assertRaises(ValueError):
                 port.check_profile(path, name[:-1])
+
+    def test_gameplay_requires_hw_draws_atrac_and_clean_reads(self):
+        good = (
+            '[atrac] decoder opened id-source="C:\\audio\\830973952.at3" sample=0\n'
+            '[disc-read-summary] from_files=26352445 zero_filled=0 short_reads=0 open_failures=0\n'
+            'GE DirectX12: frames=4225 draws=5673264 hw_draws=4326158 pipelines=20\n'
+        )
+        port.check_gameplay(good)
+        for broken in (
+            good.replace("hw_draws=4326158", "hw_draws=0"),
+            good.replace("830973952.at3", ""),
+            good.replace("zero_filled=0", "zero_filled=12"),
+            good.replace("open_failures=0", "open_failures=1"),
+        ):
+            with self.assertRaises(ValueError):
+                port.check_gameplay(broken)
