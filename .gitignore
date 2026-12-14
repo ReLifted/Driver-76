@@ -1,0 +1,19 @@
+# Local disc and all output derived from it
+/game-files/
+/build/
+/.local/
+*.[iI][sS][oO]
+*.[cC][sS][oO]
+*.BIN
+*.bin
+*.prx
+*.PRX
+*.PSP
+*.psp
+*.elf
+*.pbp
+*.PBP
+*.exe
+*.dll
+__pycache__/
+.venv/

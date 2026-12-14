@@ -1,0 +1,68 @@
+import hashlib
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import disc as port
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class DiscTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.disc = self.root / "disc"
+        self.iso = self.root / "test.iso"
+        data = bytes(2048) + b"test" + b"extra"
+        self.iso.write_bytes(data)
+        self.info = {"lba": 1, "size": 4, "sha256": sha(b"test")}
+        self.profile = {"id": "test", "version": "0", "iso_size": len(data),
+                        "iso_sha256": sha(data), "files": {"dir/file": self.info}}
+
+    def test_only_selected_bytes_are_imported_and_repaired(self):
+        port.prepare(self.iso, self.disc, self.profile)
+        file = self.disc / "dir/file"
+        self.assertEqual(file.read_bytes(), b"test")
+        file.write_bytes(b"oops")
+        port.prepare(self.iso, self.disc, self.profile)
+        self.assertEqual(file.read_bytes(), b"test")
+        self.assertEqual(port.digest(self.iso), self.profile["iso_sha256"])
+
+    def test_same_size_wrong_disc(self):
+        self.iso.write_bytes(bytes(self.profile["iso_size"]))
+        with self.assertRaises(ValueError):
+            port.prepare(self.iso, self.disc, self.profile)
+        self.assertFalse(self.disc.exists())
+
+    def test_failed_import_preserves_prior_file(self):
+        target = self.root / "output"
+        target.write_bytes(b"previous")
+        for change in ({"size": 30}, {"sha256": "invalid"}):
+            with self.iso.open("rb") as stream, self.assertRaises(ValueError):
+                port.copy_extent(stream, target, self.info | change)
+            self.assertEqual(target.read_bytes(), b"previous")
+        self.assertEqual(set(self.root.iterdir()), {target, self.iso})
+
+    def test_invalid_destination(self):
+        self.profile["files"] = {"../out": self.info}
+        with self.assertRaises(ValueError):
+            port.prepare(self.iso, self.disc, self.profile)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_index_orders_by_position_and_rejects_bad_extents(self):
+        header = struct.pack("<4I", 2, 2, 2, 2)
+        first = struct.pack("<4I", 1, 4096, 4, 4)
+        for offset in (2048, 2047, 0, 4096, 6144):
+            table = header + first + struct.pack("<4I", 2, offset, 4, 4)
+            self.iso.write_bytes(table.ljust(2048, b"\0") + b"test" + bytes(2044) + b"last")
+            if offset == 2048:
+                self.assertEqual(list(port.archive_index(self.iso))[0],
+                                 ("00000002", 2048, 4, b"test".hex()))
+            else:
+                with self.assertRaises(ValueError):
+                    list(port.archive_index(self.iso))
