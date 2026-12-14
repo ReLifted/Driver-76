@@ -162,9 +162,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--vblanks", type=int, default=120)
     parser.add_argument("--timeout", type=int, default=45)
+    parser.add_argument("--profile-name", default="Jugador",
+                        help="Nombre para el teclado virtual al crear un perfil.")
     args = parser.parse_args()
     if min(args.jobs, args.vblanks, args.timeout) < 1:
         parser.error("Se necesitan valores positivos.")
+    if not 1 <= len(args.profile_name.strip()) <= 19 or any(
+            not c.isprintable() or ord(c) > 0xffff for c in args.profile_name):
+        parser.error("Usa un nombre de 1 a 19 caracteres sin caracteres de control ni emojis.")
     if args.action == "verify":
         verify_image(select_iso(args.iso), PROFILE)
     elif args.action in ("prepare", "build"):
@@ -176,7 +181,8 @@ def main():
         smoke(args.vblanks, args.timeout)
     else:
         check_install()
-        return subprocess.call([EXE, BOOT, DISC], cwd=BIN)
+        env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip()}
+        return subprocess.call([EXE, BOOT, DISC], cwd=BIN, env=env)
     return 0
 
 

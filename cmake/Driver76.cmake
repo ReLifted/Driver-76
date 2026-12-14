@@ -7,7 +7,7 @@ function(driver76_profile)
     set(original "${CMAKE_SOURCE_DIR}/host/vcs_profile.cpp")
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}"
-        "${src}/driver76.inl" "${src}/psmf.inl" "${src}/movies.inl")
+        "${src}/driver76.inl" "${src}/psmf.inl" "${src}/movies.inl" "${src}/profile_name.inl")
     file(READ "${original}" host)
     file(READ "${src}/driver76.inl" driver)
     file(READ "${src}/psmf.inl" psmf)
@@ -24,6 +24,14 @@ function(driver76_profile)
     endif()
     file(READ "${src}/movies.inl" movies)
     string(REPLACE "${movie}" "${movies}" host "${host}")
+    # Keep the host's dialog state machine and replace its field layout.
+    set(osk "0x4B85C861u, 0xF3F76017u, complete_osk);")
+    string(FIND "${host}" "${osk}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find the PSPRecomp on-screen keyboard")
+    endif()
+    file(READ "${src}/profile_name.inl" name_input)
+    string(REPLACE "${osk}" "0x4B85C861u, 0xF3F76017u, ${name_input});" host "${host}")
     # sceIoReadAsync invokes sceIoRead with a *copy* of the CPU registers.
     # Switching guest threads there discards the resumed state with that copy,
     # leaving a pending read forever on the first resource in ALL.PSP.
