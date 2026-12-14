@@ -91,6 +91,7 @@ def build(jobs):
                for name in ("avcodec", "avformat", "avutil", "swscale", "swresample")):
         execute(sys.executable, RECOMP / "tools/pspport/fetch_ffmpeg.py")
     compile_target(BUILD / "native", jobs, ["PSPNative"], "-DPSPRECOMP_PROFILE=generic",
+                   f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
                    "-DPSPRECOMP_GENERATED_OPT_LEVEL=1",
                    f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
     print(f"Compilación terminada: {EXE}")
