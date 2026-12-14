@@ -26,6 +26,22 @@ function(driver76_profile)
     string(REPLACE "${worker}"
         "if (&ctx != &runtime.cpu()) { ctx.set_gpr(2, return_value); return false; }\n    ${worker}"
         host "${host}")
+    # This title passes the 5th and 6th sceIoDevctl arguments in t0/t1.
+    set(start "const std::uint32_t output = rt.memory().contains(ctx.gpr[29] + 16u, 8u)")
+    set(end "// Register a memory-stick insert/eject callback")
+    string(FIND "${host}" "${start}" first)
+    string(FIND "${host}" "${end}" last)
+    if(first EQUAL -1 OR last LESS_EQUAL first)
+        message(FATAL_ERROR "Cannot find the PSPRecomp devctl handler")
+    endif()
+    string(SUBSTRING "${host}" 0 ${first} before)
+    string(SUBSTRING "${host}" ${last} -1 after)
+    set(stick "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/memory_stick.inl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${stick}")
+    file(READ "${stick}" devctl)
+    set(host "${before}${devctl}\n${after}")
+    string(REPLACE "case 8u: value = 1u; break;                     // language: English"
+                   "case 8u: value = 3u; break; // Spanish" host "${host}")
     set(adapted "${CMAKE_BINARY_DIR}/driver76_profile.cpp")
     file(CONFIGURE OUTPUT "${adapted}" CONTENT "${host}" @ONLY)
     get_target_property(sources PSPNative SOURCES)
