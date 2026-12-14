@@ -132,12 +132,41 @@ def prepare_movies(archive, rows, folder):
     return count
 
 
+def prepare_audio(archive, rows, folder):
+    """Make seekable ATRAC3 input for the native audio decoder outside the virtual disc."""
+    count = 0
+    with archive.open("rb") as stream:
+        for key, offset, size, magic in rows:
+            if magic != b"RIFF".hex():
+                continue
+            stream.seek(offset)
+            header = stream.read(44)
+            if (size < 44 or len(header) != 44 or header[:4] != b"RIFF"
+                    or header[8:12] != b"WAVE" or header[12:16] != b"fmt "
+                    or struct.unpack_from("<I", header, 4)[0] + 8 != size
+                    or struct.unpack_from("<H", header, 20)[0] != 0x0270):
+                raise ValueError(f"Cabecera de audio incorrecta: {key}")
+            sha = hashlib.sha256(header)
+            remaining = size - len(header)
+            while remaining:
+                data = stream.read(min(BLOCK, remaining))
+                if not data:
+                    raise ValueError(f"Audio truncado: {key}")
+                sha.update(data)
+                remaining -= len(data)
+            info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
+            copy_extent(stream, folder / f"{offset}.at3", info)
+            count += 1
+    return count
+
+
 def index_disc():
     archive = DISC / "PSP_GAME/USRDIR/ALL.PSP"
     rows = list(archive_index(archive))
     movies = prepare_movies(archive, rows, BUILD / "movies")
+    audio = prepare_audio(archive, rows, BUILD / "audio")
     with (BUILD / "archive.csv").open("w", encoding="ascii", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["id", "offset", "size", "header_hex"])
         writer.writerows(rows)
-    print(f"ALL.PSP · {len(rows)} recursos sin solapamientos · {movies} vídeos · build/archive.csv")
+    print(f"ALL.PSP · {len(rows)} recursos sin solapamientos · {movies} vídeos · {audio} pistas ATRAC3 · build/archive.csv")

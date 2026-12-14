@@ -81,3 +81,20 @@ class DiscTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), second)
         with self.assertRaises(ValueError):
             port.prepare_movies(self.iso, [("bad", 2048, 8192, b"PSMF".hex())], self.disc)
+
+    def test_audio_tracks_with_equal_headers_remain_distinct_and_can_be_repaired(self):
+        size = 2048
+        header = (b"RIFF" + struct.pack("<I", size - 8) + b"WAVEfmt "
+                  + struct.pack("<IH", 16, 0x0270)).ljust(44, b"\0")
+        first = header + b"A" * (size - 44)
+        second = header + b"B" * (size - 44)
+        self.iso.write_bytes(bytes(2048) + first + second)
+        rows = [("one", 2048, size, b"RIFF".hex()), ("two", 4096, size, b"RIFF".hex())]
+        self.assertEqual(port.prepare_audio(self.iso, rows, self.disc), 2)
+        self.assertEqual((self.disc / "2048.at3").read_bytes(), first)
+        target = self.disc / "4096.at3"
+        target.write_bytes(first)
+        port.prepare_audio(self.iso, rows, self.disc)
+        self.assertEqual(target.read_bytes(), second)
+        with self.assertRaises(ValueError):
+            port.prepare_audio(self.iso, [("bad", 2048, 4096, b"RIFF".hex())], self.disc)
