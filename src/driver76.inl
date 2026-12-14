@@ -1,4 +1,12 @@
 // Included inside the generic PSP host's install_profile for ULES00740.
+// The movie player joins its decoder threads with the callback-aware variant.
+// Reuse the host's actual wait queue and timeout handling on the live context.
+runtime.register_hle("ThreadManForUser", 0x840E8133u, // sceKernelWaitThreadEndCB
+    [deliver_callback](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        if (!deliver_callback(ctx))
+            rt.invoke_import("ThreadManForUser", 0x278C0DF5u, ctx);
+    });
+
 // The guest uses the older UMD and RTC entry points during initialization.
 runtime.register_hle("sceUmdUser", 0x340B7686u, // sceUmdGetDiscInfo
     [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
