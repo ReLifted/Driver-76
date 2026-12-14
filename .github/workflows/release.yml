@@ -27,9 +27,19 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run unit test suite
+      - name: Run Python unit test suite
         shell: pwsh
         run: python -m unittest discover -s tests -v
+
+      - name: Build and test native GUI launcher
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio C++ tools not found on runner.' }
+          $vcvars = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          cmd /c "call `"$vcvars`" -arch=x64 -host_arch=x64 -no_logo && cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/launcher --parallel 4 && build\launcher\launcher_tests.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build verified public source package
         id: pkg

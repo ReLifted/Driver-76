@@ -1,0 +1,53 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+namespace d76 {
+
+struct LauncherSettings {
+    // Display
+    bool fullscreen = true;
+    std::string resolution_mode = "Desktop"; // Desktop | Custom | PSP
+    int width = 1920;
+    int height = 1080;
+    std::string upscale_filter = "Bilinear"; // Bilinear | Nearest | FSR | DLSS
+    bool vsync = false;
+    int adapter = -1;
+    bool show_fps = false;
+
+    // Rendering
+    std::string internal_resolution_mode = "Desktop"; // Desktop | Custom | Scale | PSP
+    int internal_scale = 2;
+    int internal_width = 1920;
+    int internal_height = 1080;
+    int msaa = 1;
+    bool smaa = false;
+    int anisotropic_filtering = 1;
+
+    // Timing
+    int frame_rate = 60;
+
+    // Audio
+    bool audio_enabled = true;
+    int audio_volume = 100;
+
+    // Controls
+    int mouse_sensitivity = 12;
+    bool invert_camera_y = false;
+
+    // Launcher-only preferences (saved in launcher.ini)
+    std::string language = "en"; // en | es | fr | de | it
+    std::string profile_name = "Player";
+    std::string last_iso_path;
+};
+
+LauncherSettings default_settings();
+
+bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &settings);
+bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSettings &settings);
+
+bool load_launcher_ini(const std::filesystem::path &path, LauncherSettings &settings);
+bool save_launcher_ini(const std::filesystem::path &path, const LauncherSettings &settings);
+
+} // namespace d76

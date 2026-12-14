@@ -14,6 +14,8 @@ from disc import BOOT, BUILD, DISC, PROFILE, ROOT, digest, index_disc, prepare, 
 
 BIN = BUILD / "native/bin"
 EXE = BIN / "PSPNative.exe"
+LAUNCHER_DIR = BUILD / "launcher"
+LAUNCHER_EXE = LAUNCHER_DIR / "Driver 76 ReLifted.exe"
 RECOMP = ROOT / ".local/PSPRecomp"
 REMOTE = "https://github.com/batatinhafcbatatinha-pixel/PSPRecomp.git"
 REVISION = "73d344968e7767322c8fa0d3e5bf740e21541d19"
@@ -94,7 +96,23 @@ def build(jobs):
                    f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
                    "-DPSPRECOMP_GENERATED_OPT_LEVEL=1",
                    f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
+    build_launcher(jobs)
     print(f"Build completed: {EXE}")
+    print(f"Launcher built:  {LAUNCHER_EXE}")
+
+
+def build_launcher(jobs):
+    execute("cmake", "-S", ROOT / "launcher", "-B", LAUNCHER_DIR, "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release")
+    log = BUILD / "launcher.log"
+    print(f"Building Driver 76 ReLifted launcher · {log}", flush=True)
+    with log.open("wb") as output:
+        result = subprocess.run(["cmake", "--build", LAUNCHER_DIR, "--parallel", str(jobs)],
+                                cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=False)
+    if result.returncode:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        print("\n".join(line for line in lines if "error " in line.lower())[:2400])
+        raise RuntimeError(f"Launcher build failed. Check {log}")
 
 
 def check_install():
@@ -241,6 +259,8 @@ def main():
                         help="Profile name supplied to the PSP on-screen keyboard.")
     parser.add_argument("--language", choices=["en", "es", "fr", "de", "it"], default="en",
                         help="PSP system language for the European release (default: en).")
+    parser.add_argument("--direct", action="store_true",
+                        help="Launch PSPNative.exe directly instead of opening Driver 76 ReLifted.exe.")
     args = parser.parse_args()
     if (args.test_profile or args.test_gameplay) and args.action != "smoke":
         parser.error("--test-profile and --test-gameplay require the smoke action.")
@@ -261,6 +281,8 @@ def main():
               args.profile_name.strip(), args.language)
     else:
         check_install()
+        if not args.direct and LAUNCHER_EXE.is_file():
+            return subprocess.call([LAUNCHER_EXE], cwd=ROOT)
         env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip(),
                "DRIVER76_LANGUAGE": args.language}
         return subprocess.call([EXE, BOOT, DISC], cwd=BIN, env=env)

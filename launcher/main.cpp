@@ -1,0 +1,924 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <dxgi.h>
+#include <shellapi.h>
+
+#include "config.hpp"
+#include "disc_setup.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+constexpr wchar_t kAppTitle[] = L"Driver '76 ReLifted";
+constexpr wchar_t kClassName[] = L"Driver76ReLiftedLauncherWnd";
+
+constexpr UINT WM_EXTRACT_PROGRESS = WM_APP + 10;
+constexpr UINT WM_EXTRACT_DONE     = WM_APP + 11;
+constexpr UINT WM_VERIFY_DONE      = WM_APP + 12;
+
+enum ControlId : int {
+    IDC_TABS = 100,
+
+    // Tab 0: Play & Disc
+    IDC_DISC_STATUS = 200,
+    IDC_BTN_SELECT_ISO,
+    IDC_BTN_VERIFY,
+    IDC_BTN_OPEN_SAVES,
+    IDC_PROGRESS,
+    IDC_PROGRESS_LABEL,
+    IDC_COMBO_LANGUAGE,
+    IDC_EDIT_PROFILE,
+
+    // Tab 1: Graphics
+    IDC_COMBO_DISPLAY_MODE = 300,
+    IDC_COMBO_OUT_RES,
+    IDC_COMBO_INT_RES,
+    IDC_COMBO_UPSCALE,
+    IDC_COMBO_MSAA,
+    IDC_COMBO_AF,
+    IDC_COMBO_FPS,
+    IDC_COMBO_GPU,
+    IDC_CHK_SMAA,
+    IDC_CHK_VSYNC,
+    IDC_CHK_SHOW_FPS,
+
+    // Tab 2: Audio
+    IDC_CHK_AUDIO_ENABLED = 400,
+    IDC_SLIDER_VOLUME,
+    IDC_LABEL_VOLUME_VAL,
+
+    // Tab 3: Controls
+    IDC_EDIT_CONTROLS_INFO = 500,
+    IDC_SLIDER_MOUSE_SENS,
+    IDC_LABEL_MOUSE_VAL,
+    IDC_CHK_INVERT_Y,
+
+    // Bottom bar
+    IDC_BTN_SAVE = 600,
+    IDC_BTN_RESET,
+    IDC_BTN_PLAY,
+};
+
+struct ResolutionPreset {
+    const wchar_t *label;
+    const char *mode;
+    int width;
+    int height;
+    int scale;
+};
+
+constexpr ResolutionPreset kOutputResPresets[] = {
+    {L"Desktop (Native)",   "Desktop", 1920, 1080, 0},
+    {L"3840 x 2160 (4K)",   "Custom",  3840, 2160, 0},
+    {L"2560 x 1440 (1440p)","Custom",  2560, 1440, 0},
+    {L"1920 x 1080 (1080p)","Custom",  1920, 1080, 0},
+    {L"1280 x 720 (720p)",  "Custom",  1280,  720, 0},
+    {L"480 x 272 (PSP)",    "PSP",      480,  272, 0},
+};
+
+constexpr ResolutionPreset kInternalResPresets[] = {
+    {L"Desktop (Native)",   "Desktop", 1920, 1080, 2},
+    {L"3840 x 2160 (4K)",   "Custom",  3840, 2160, 2},
+    {L"2560 x 1440 (1440p)","Custom",  2560, 1440, 2},
+    {L"1920 x 1080 (1080p)","Custom",  1920, 1080, 2},
+    {L"4x PSP (1920x1088)", "Scale",   1920, 1088, 4},
+    {L"2x PSP (960x544)",   "Scale",    960,  544, 2},
+    {L"PSP Native (480x272)","PSP",     480,  272, 1},
+};
+
+constexpr const wchar_t *kUpscaleLabels[] = {L"Bilinear", L"Nearest", L"FSR (AMD FidelityFX)", L"DLSS (RTX / FSR fallback)"};
+constexpr const char    *kUpscaleValues[] = {"Bilinear",  "Nearest",  "FSR",                   "DLSS"};
+
+constexpr const wchar_t *kMsaaLabels[] = {L"Off (1x)", L"2x MSAA", L"4x MSAA", L"8x MSAA"};
+constexpr int            kMsaaValues[] = {1, 2, 4, 8};
+
+constexpr const wchar_t *kAfLabels[] = {L"Off (1x)", L"4x", L"8x", L"16x"};
+constexpr int            kAfValues[] = {1, 4, 8, 16};
+
+constexpr const wchar_t *kFpsLabels[] = {L"60 FPS (Recommended)", L"30 FPS (PSP Original)", L"120 FPS (Experimental)"};
+constexpr int            kFpsValues[] = {60, 30, 120};
+
+constexpr const wchar_t *kLangLabels[] = {L"English (en)", L"Spanish (es)", L"French (fr)", L"German (de)", L"Italian (it)"};
+constexpr const char    *kLangValues[] = {"en", "es", "fr", "de", "it"};
+
+std::wstring utf8_to_wide(const std::string &s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string wide_to_utf8(const std::wstring &w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::filesystem::path executable_dir() {
+    std::wstring buf(MAX_PATH, L'\0');
+    DWORD n = 0;
+    while ((n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()))) == buf.size()) {
+        buf.resize(buf.size() * 2);
+    }
+    buf.resize(n);
+    return std::filesystem::path(buf).parent_path();
+}
+
+std::vector<std::wstring> enumerate_gpus() {
+    std::vector<std::wstring> out;
+    out.push_back(L"Auto (Fastest GPU)");
+    IDXGIFactory1 *factory = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))) && factory) {
+        IDXGIAdapter1 *adapter = nullptr;
+        for (UINT idx = 0; factory->EnumAdapters1(idx, &adapter) != DXGI_ERROR_NOT_FOUND; ++idx) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+                std::wstring label = std::to_wstring(idx) + L": " + desc.Description;
+                out.push_back(std::move(label));
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+    return out;
+}
+
+struct RuntimePaths {
+    std::filesystem::path root_dir;
+    std::filesystem::path data_dir;      // holds disc/, movies/, audio/
+    std::filesystem::path bin_dir;       // holds driver76.exe (or PSPNative.exe), PSPNative.ini, SAVEDATA/
+    std::filesystem::path game_exe;
+    std::filesystem::path profile_json;
+    std::filesystem::path pspnative_ini;
+    std::filesystem::path launcher_ini;
+};
+
+RuntimePaths resolve_runtime_paths() {
+    RuntimePaths p;
+    p.root_dir = executable_dir();
+
+    // Layout 1 (portable & installed release): <root>\Driver 76 ReLifted.exe + <root>\data\driver76.exe
+    const auto portable_data = p.root_dir / "data";
+    const auto portable_exe  = portable_data / "driver76.exe";
+    const auto portable_alt  = portable_data / "PSPNative.exe";
+    if (std::filesystem::is_regular_file(portable_exe) || std::filesystem::is_regular_file(portable_alt)) {
+        p.data_dir = portable_data;
+        p.bin_dir  = portable_data;
+        p.game_exe = std::filesystem::is_regular_file(portable_exe) ? portable_exe : portable_alt;
+        p.profile_json = portable_data / "profiles" / "ULES00740.json";
+        p.pspnative_ini = portable_data / "PSPNative.ini";
+        p.launcher_ini  = portable_data / "launcher.ini";
+        return p;
+    }
+
+    // Layout 2 (source repo development): <repo>\build\native\bin\PSPNative.exe + <repo>\build\disc\...
+    auto repo = p.root_dir;
+    for (int up = 0; up < 4; ++up) {
+        if (std::filesystem::is_regular_file(repo / "profiles" / "ULES00740.json")) break;
+        if (repo.has_parent_path()) repo = repo.parent_path();
+    }
+    p.data_dir = repo / "build";
+    p.bin_dir  = repo / "build" / "native" / "bin";
+    p.game_exe = p.bin_dir / "PSPNative.exe";
+    p.profile_json = repo / "profiles" / "ULES00740.json";
+    p.pspnative_ini = p.bin_dir / "PSPNative.ini";
+    p.launcher_ini  = p.bin_dir / "launcher.ini";
+    return p;
+}
+
+struct ProgressPayload {
+    int percent = 0;
+    std::wstring message;
+};
+
+struct WorkResult {
+    bool ok = false;
+    std::wstring message;
+    d76::DiscStatus status;
+};
+
+struct AppState {
+    HWND hwnd = nullptr;
+    HFONT font_ui = nullptr;
+    HFONT font_bold = nullptr;
+    HFONT font_title = nullptr;
+    HFONT font_mono = nullptr;
+    HBRUSH brush_bg = nullptr;
+    HBRUSH brush_panel = nullptr;
+
+    RuntimePaths paths;
+    d76::DiscProfile profile;
+    bool profile_loaded = false;
+    d76::DiscStatus disc_status;
+    d76::LauncherSettings settings;
+    std::vector<std::wstring> gpus;
+
+    int active_tab = 0;
+    std::vector<HWND> tab_controls[4];
+    std::atomic<bool> busy{false};
+    std::thread worker;
+};
+
+AppState *g_app = nullptr;
+
+int scale_dpi(HWND hwnd, int px) {
+    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 96u;
+    return MulDiv(px, static_cast<int>(dpi), 96);
+}
+
+void set_font(HWND ctrl, HFONT font) {
+    SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+}
+
+HWND add_ctrl(AppState &app, int tab, const wchar_t *cls, const wchar_t *text,
+              DWORD style, int x, int y, int w, int h, int id = 0, DWORD ex = 0, HFONT font = nullptr) {
+    HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style,
+                             scale_dpi(app.hwnd, x), scale_dpi(app.hwnd, y),
+                             scale_dpi(app.hwnd, w), scale_dpi(app.hwnd, h),
+                             app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                             GetModuleHandleW(nullptr), nullptr);
+    set_font(c, font ? font : app.font_ui);
+    if (tab >= 0 && tab < 4) app.tab_controls[tab].push_back(c);
+    return c;
+}
+
+void show_tab(AppState &app, int tab) {
+    app.active_tab = tab;
+    for (int t = 0; t < 4; ++t) {
+        const int cmd = (t == tab) ? SW_SHOW : SW_HIDE;
+        for (HWND c : app.tab_controls[t]) ShowWindow(c, cmd);
+    }
+    InvalidateRect(app.hwnd, nullptr, TRUE);
+}
+
+void apply_settings_to_ui(AppState &app) {
+    const auto &s = app.settings;
+
+    // Language
+    int lang_idx = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (s.language == kLangValues[i]) { lang_idx = i; break; }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_LANGUAGE, CB_SETCURSEL, lang_idx, 0);
+    SetDlgItemTextW(app.hwnd, IDC_EDIT_PROFILE, utf8_to_wide(s.profile_name).c_str());
+
+    // Display mode
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_DISPLAY_MODE, CB_SETCURSEL, s.fullscreen ? 0 : 1, 0);
+
+    // Output resolution
+    int out_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kOutputResPresets)); ++i) {
+        const auto &r = kOutputResPresets[i];
+        if (s.resolution_mode == r.mode && (s.resolution_mode != "Custom" || (s.width == r.width && s.height == r.height))) {
+            out_idx = i;
+            break;
+        }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_OUT_RES, CB_SETCURSEL, out_idx, 0);
+
+    // Internal resolution
+    int int_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kInternalResPresets)); ++i) {
+        const auto &r = kInternalResPresets[i];
+        if (s.internal_resolution_mode == r.mode &&
+            ((s.internal_resolution_mode == "Custom" && s.internal_width == r.width && s.internal_height == r.height) ||
+             (s.internal_resolution_mode == "Scale" && s.internal_scale == r.scale) ||
+             (s.internal_resolution_mode == "Desktop") ||
+             (s.internal_resolution_mode == "PSP"))) {
+            int_idx = i;
+            break;
+        }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_INT_RES, CB_SETCURSEL, int_idx, 0);
+
+    // Upscale filter
+    int up_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kUpscaleValues)); ++i) {
+        if (s.upscale_filter == kUpscaleValues[i]) { up_idx = i; break; }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_UPSCALE, CB_SETCURSEL, up_idx, 0);
+
+    // MSAA
+    int msaa_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kMsaaValues)); ++i) {
+        if (s.msaa == kMsaaValues[i]) { msaa_idx = i; break; }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_MSAA, CB_SETCURSEL, msaa_idx, 0);
+
+    // Anisotropic filtering
+    int af_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kAfValues)); ++i) {
+        if (s.anisotropic_filtering == kAfValues[i]) { af_idx = i; break; }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_AF, CB_SETCURSEL, af_idx, 0);
+
+    // FPS
+    int fps_idx = 0;
+    for (int i = 0; i < static_cast<int>(std::size(kFpsValues)); ++i) {
+        if (s.frame_rate == kFpsValues[i]) { fps_idx = i; break; }
+    }
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_FPS, CB_SETCURSEL, fps_idx, 0);
+
+    // GPU adapter
+    int gpu_idx = (s.adapter >= 0 && static_cast<std::size_t>(s.adapter + 1) < app.gpus.size()) ? (s.adapter + 1) : 0;
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_GPU, CB_SETCURSEL, gpu_idx, 0);
+
+    CheckDlgButton(app.hwnd, IDC_CHK_SMAA, s.smaa ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(app.hwnd, IDC_CHK_VSYNC, s.vsync ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(app.hwnd, IDC_CHK_SHOW_FPS, s.show_fps ? BST_CHECKED : BST_UNCHECKED);
+
+    // Audio
+    CheckDlgButton(app.hwnd, IDC_CHK_AUDIO_ENABLED, s.audio_enabled ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(app.hwnd, IDC_SLIDER_VOLUME, TBM_SETPOS, TRUE, s.audio_volume);
+    SetDlgItemTextW(app.hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(s.audio_volume) + L"%").c_str());
+
+    // Controls
+    SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_SETPOS, TRUE, s.mouse_sensitivity);
+    SetDlgItemTextW(app.hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(s.mouse_sensitivity).c_str());
+    CheckDlgButton(app.hwnd, IDC_CHK_INVERT_Y, s.invert_camera_y ? BST_CHECKED : BST_UNCHECKED);
+}
+
+void read_settings_from_ui(AppState &app) {
+    auto &s = app.settings;
+
+    const int lang_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_LANGUAGE, CB_GETCURSEL, 0, 0));
+    if (lang_idx >= 0 && lang_idx < 5) s.language = kLangValues[lang_idx];
+
+    wchar_t name_buf[64]{};
+    GetDlgItemTextW(app.hwnd, IDC_EDIT_PROFILE, name_buf, 64);
+    std::string prof = wide_to_utf8(name_buf);
+    while (!prof.empty() && std::isspace(static_cast<unsigned char>(prof.front()))) prof.erase(prof.begin());
+    while (!prof.empty() && std::isspace(static_cast<unsigned char>(prof.back()))) prof.pop_back();
+    if (prof.empty()) prof = "Player";
+    if (prof.size() > 19) prof.resize(19);
+    s.profile_name = prof;
+
+    s.fullscreen = (SendDlgItemMessageW(app.hwnd, IDC_COMBO_DISPLAY_MODE, CB_GETCURSEL, 0, 0) == 0);
+
+    const int out_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_OUT_RES, CB_GETCURSEL, 0, 0));
+    if (out_idx >= 0 && out_idx < static_cast<int>(std::size(kOutputResPresets))) {
+        s.resolution_mode = kOutputResPresets[out_idx].mode;
+        s.width = kOutputResPresets[out_idx].width;
+        s.height = kOutputResPresets[out_idx].height;
+    }
+
+    const int int_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_INT_RES, CB_GETCURSEL, 0, 0));
+    if (int_idx >= 0 && int_idx < static_cast<int>(std::size(kInternalResPresets))) {
+        s.internal_resolution_mode = kInternalResPresets[int_idx].mode;
+        s.internal_width = kInternalResPresets[int_idx].width;
+        s.internal_height = kInternalResPresets[int_idx].height;
+        s.internal_scale = kInternalResPresets[int_idx].scale;
+    }
+
+    const int up_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_UPSCALE, CB_GETCURSEL, 0, 0));
+    if (up_idx >= 0 && up_idx < static_cast<int>(std::size(kUpscaleValues))) s.upscale_filter = kUpscaleValues[up_idx];
+
+    const int msaa_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_MSAA, CB_GETCURSEL, 0, 0));
+    if (msaa_idx >= 0 && msaa_idx < static_cast<int>(std::size(kMsaaValues))) s.msaa = kMsaaValues[msaa_idx];
+
+    const int af_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_AF, CB_GETCURSEL, 0, 0));
+    if (af_idx >= 0 && af_idx < static_cast<int>(std::size(kAfValues))) s.anisotropic_filtering = kAfValues[af_idx];
+
+    const int fps_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_FPS, CB_GETCURSEL, 0, 0));
+    if (fps_idx >= 0 && fps_idx < static_cast<int>(std::size(kFpsValues))) s.frame_rate = kFpsValues[fps_idx];
+
+    const int gpu_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_GPU, CB_GETCURSEL, 0, 0));
+    s.adapter = (gpu_idx > 0) ? (gpu_idx - 1) : -1;
+
+    s.smaa = (IsDlgButtonChecked(app.hwnd, IDC_CHK_SMAA) == BST_CHECKED);
+    s.vsync = (IsDlgButtonChecked(app.hwnd, IDC_CHK_VSYNC) == BST_CHECKED);
+    s.show_fps = (IsDlgButtonChecked(app.hwnd, IDC_CHK_SHOW_FPS) == BST_CHECKED);
+
+    s.audio_enabled = (IsDlgButtonChecked(app.hwnd, IDC_CHK_AUDIO_ENABLED) == BST_CHECKED);
+    s.audio_volume = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_VOLUME, TBM_GETPOS, 0, 0));
+
+    s.mouse_sensitivity = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_GETPOS, 0, 0));
+    s.invert_camera_y = (IsDlgButtonChecked(app.hwnd, IDC_CHK_INVERT_Y) == BST_CHECKED);
+}
+
+void save_all_settings(AppState &app) {
+    read_settings_from_ui(app);
+    d76::save_pspnative_ini(app.paths.pspnative_ini, app.settings);
+    d76::save_launcher_ini(app.paths.launcher_ini, app.settings);
+}
+
+void set_busy(AppState &app, bool busy) {
+    app.busy.store(busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_SELECT_ISO), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_VERIFY), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_PLAY), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_SAVE), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_RESET), !busy);
+}
+
+void refresh_disc_status_ui(AppState &app) {
+    if (!app.profile_loaded) {
+        SetDlgItemTextW(app.hwnd, IDC_DISC_STATUS, L"Missing disc profile (data\\profiles\\ULES00740.json).");
+        return;
+    }
+    SetDlgItemTextW(app.hwnd, IDC_DISC_STATUS, utf8_to_wide(app.disc_status.summary).c_str());
+    InvalidateRect(app.hwnd, nullptr, TRUE);
+}
+
+void start_iso_extraction(AppState &app, const std::filesystem::path &iso_path) {
+    if (app.busy.load() || !app.profile_loaded) return;
+    if (app.worker.joinable()) app.worker.join();
+    set_busy(app, true);
+    SendDlgItemMessageW(app.hwnd, IDC_PROGRESS, PBM_SETPOS, 0, 0);
+    SetDlgItemTextW(app.hwnd, IDC_PROGRESS_LABEL, L"Starting ISO verification...");
+
+    app.settings.last_iso_path = wide_to_utf8(iso_path.wstring());
+    d76::save_launcher_ini(app.paths.launcher_ini, app.settings);
+
+    const HWND hwnd = app.hwnd;
+    const auto data_dir = app.paths.data_dir;
+    const auto profile = app.profile;
+    app.worker = std::thread([hwnd, iso_path, data_dir, profile]() {
+        std::string err;
+        const bool ok = d76::extract_iso_to_data(
+            iso_path, data_dir, profile,
+            [hwnd](int pct, const std::string &msg) {
+                auto *p = new ProgressPayload{pct, utf8_to_wide(msg)};
+                PostMessageW(hwnd, WM_EXTRACT_PROGRESS, 0, reinterpret_cast<LPARAM>(p));
+            },
+            err);
+        auto *res = new WorkResult{};
+        res->ok = ok;
+        res->message = ok ? L"Driver '76 ULES-00740 v1.01 verified and extracted. Ready to play!"
+                          : utf8_to_wide(err);
+        res->status = d76::inspect_disc_data(data_dir, profile, false);
+        PostMessageW(hwnd, WM_EXTRACT_DONE, 0, reinterpret_cast<LPARAM>(res));
+    });
+}
+
+void prompt_select_iso(AppState &app) {
+    if (app.busy.load()) return;
+    wchar_t file_buf[4096]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = app.hwnd;
+    ofn.lpstrFilter = L"PSP Disc Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.lpstrTitle = L"Select your Driver '76 European PSP ISO (ULES-00740 v1.01)";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (GetOpenFileNameW(&ofn)) {
+        start_iso_extraction(app, std::filesystem::path(file_buf));
+    }
+}
+
+void start_verify_copy(AppState &app) {
+    if (app.busy.load() || !app.profile_loaded) return;
+    if (app.worker.joinable()) app.worker.join();
+    set_busy(app, true);
+    SetDlgItemTextW(app.hwnd, IDC_PROGRESS_LABEL, L"Verifying SHA-256 checksums of extracted files...");
+    SendDlgItemMessageW(app.hwnd, IDC_PROGRESS, PBM_SETPOS, 35, 0);
+
+    const HWND hwnd = app.hwnd;
+    const auto data_dir = app.paths.data_dir;
+    const auto profile = app.profile;
+    app.worker = std::thread([hwnd, data_dir, profile]() {
+        auto *res = new WorkResult{};
+        res->status = d76::inspect_disc_data(data_dir, profile, true);
+        res->ok = res->status.ready;
+        res->message = res->ok
+            ? L"All 15 disc files (SHA-256), 52 PMF movies, and 161 ATRAC3 tracks verified OK."
+            : utf8_to_wide(res->status.summary);
+        PostMessageW(hwnd, WM_VERIFY_DONE, 0, reinterpret_cast<LPARAM>(res));
+    });
+}
+
+bool launch_game_process(AppState &app, bool hide_launcher) {
+    save_all_settings(app);
+    if (!std::filesystem::is_regular_file(app.paths.game_exe)) {
+        MessageBoxW(app.hwnd,
+                    L"Game runtime executable (data\\driver76.exe) was not found.\nMake sure you extracted the full release folder.",
+                    kAppTitle, MB_OK | MB_ICONERROR);
+        return false;
+    }
+    if (!app.disc_status.ready) {
+        const int choice = MessageBoxW(
+            app.hwnd,
+            L"Your Driver '76 European PSP ISO (ULES-00740 v1.01) has not been imported yet.\n\nSelect your ISO now?",
+            kAppTitle, MB_YESNO | MB_ICONINFORMATION);
+        if (choice == IDYES) prompt_select_iso(app);
+        return false;
+    }
+
+    const auto boot_bin = app.paths.data_dir / "disc" / "PSP_GAME" / "SYSDIR" / "BOOT.BIN";
+    const auto disc_dir = app.paths.data_dir / "disc";
+    if (!std::filesystem::is_regular_file(boot_bin)) {
+        MessageBoxW(app.hwnd, L"BOOT.BIN is missing from data\\disc. Select your ISO to re-extract.",
+                    kAppTitle, MB_OK | MB_ICONERROR);
+        return false;
+    }
+
+    SetEnvironmentVariableW(L"DRIVER76_LANGUAGE", utf8_to_wide(app.settings.language).c_str());
+    SetEnvironmentVariableW(L"DRIVER76_PROFILE_NAME", utf8_to_wide(app.settings.profile_name).c_str());
+
+    std::wstring cmd = L"\"" + app.paths.game_exe.wstring() + L"\" \"" +
+                       boot_bin.wstring() + L"\" \"" + disc_dir.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(app.paths.game_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        0, nullptr, app.paths.bin_dir.c_str(), &si, &pi)) {
+        MessageBoxW(app.hwnd, L"Failed to launch Driver '76 runtime.", kAppTitle, MB_OK | MB_ICONERROR);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    if (hide_launcher && app.hwnd) {
+        ShowWindow(app.hwnd, SW_HIDE);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        CloseHandle(pi.hProcess);
+        ShowWindow(app.hwnd, SW_SHOW);
+        SetForegroundWindow(app.hwnd);
+    } else {
+        CloseHandle(pi.hProcess);
+    }
+    return true;
+}
+
+void create_ui(AppState &app) {
+    // Tabs
+    HWND tabs = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                                scale_dpi(app.hwnd, 16), scale_dpi(app.hwnd, 82),
+                                scale_dpi(app.hwnd, 668), scale_dpi(app.hwnd, 368),
+                                app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TABS)),
+                                GetModuleHandleW(nullptr), nullptr);
+    set_font(tabs, app.font_ui);
+
+    const wchar_t *tab_names[] = {L"  Play & Disc  ", L"  Graphics  ", L"  Audio  ", L"  Controls  "};
+    for (int i = 0; i < 4; ++i) {
+        TCITEMW tie{};
+        tie.mask = TCIF_TEXT;
+        tie.pszText = const_cast<wchar_t *>(tab_names[i]);
+        TabCtrl_InsertItem(tabs, i, &tie);
+    }
+
+    // ---- Tab 0: Play & Disc ----
+    add_ctrl(app, 0, L"STATIC", L"Game Copy (ULES-00740 v1.01 Europe)", 0, 34, 122, 340, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 0, L"STATIC", L"", SS_LEFT, 34, 146, 628, 38, IDC_DISC_STATUS);
+    add_ctrl(app, 0, L"BUTTON", L"Select ISO...", BS_PUSHBUTTON, 34, 192, 140, 32, IDC_BTN_SELECT_ISO);
+    add_ctrl(app, 0, L"BUTTON", L"Verify Copy", BS_PUSHBUTTON, 184, 192, 130, 32, IDC_BTN_VERIFY);
+    add_ctrl(app, 0, L"BUTTON", L"Open Saves Folder", BS_PUSHBUTTON, 324, 192, 155, 32, IDC_BTN_OPEN_SAVES);
+
+    HWND prog = add_ctrl(app, 0, PROGRESS_CLASSW, L"", PBS_SMOOTH, 34, 236, 628, 18, IDC_PROGRESS);
+    SendMessageW(prog, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+    add_ctrl(app, 0, L"STATIC", L"Ready.", 0, 34, 260, 628, 20, IDC_PROGRESS_LABEL);
+
+    add_ctrl(app, 0, L"STATIC", L"Game Preferences", 0, 34, 298, 250, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 0, L"STATIC", L"In-Game Language:", 0, 34, 328, 145, 22);
+    HWND cb_lang = add_ctrl(app, 0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 184, 324, 210, 180, IDC_COMBO_LANGUAGE);
+    for (const wchar_t *l : kLangLabels) SendMessageW(cb_lang, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
+
+    add_ctrl(app, 0, L"STATIC", L"Default Profile Name:", 0, 34, 366, 145, 22);
+    HWND ed_prof = add_ctrl(app, 0, L"EDIT", L"Player", ES_AUTOHSCROLL | WS_BORDER, 184, 362, 210, 24, IDC_EDIT_PROFILE);
+    SendMessageW(ed_prof, EM_SETLIMITTEXT, 19, 0);
+
+    add_ctrl(app, 0, L"STATIC",
+             L"Your ISO is verified read-only and never modified. Extracted data and saves stay inside the data\\ folder.",
+             0, 34, 404, 628, 32);
+
+    // ---- Tab 1: Graphics ----
+    auto add_row_combo = [&](int row, const wchar_t *label, int id) -> HWND {
+        const int y = 124 + row * 34;
+        add_ctrl(app, 1, L"STATIC", label, 0, 34, y + 4, 175, 22);
+        return add_ctrl(app, 1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 214, y, 250, 200, id);
+    };
+
+    HWND cb_mode = add_row_combo(0, L"Display Mode:", IDC_COMBO_DISPLAY_MODE);
+    SendMessageW(cb_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Borderless Fullscreen"));
+    SendMessageW(cb_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Windowed"));
+
+    HWND cb_out = add_row_combo(1, L"Output Resolution:", IDC_COMBO_OUT_RES);
+    for (const auto &r : kOutputResPresets) SendMessageW(cb_out, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(r.label));
+
+    HWND cb_int = add_row_combo(2, L"Internal 3D Resolution:", IDC_COMBO_INT_RES);
+    for (const auto &r : kInternalResPresets) SendMessageW(cb_int, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(r.label));
+
+    HWND cb_up = add_row_combo(3, L"Upscale Filter:", IDC_COMBO_UPSCALE);
+    for (const wchar_t *l : kUpscaleLabels) SendMessageW(cb_up, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
+
+    HWND cb_msaa = add_row_combo(4, L"Multisampling (MSAA):", IDC_COMBO_MSAA);
+    for (const wchar_t *l : kMsaaLabels) SendMessageW(cb_msaa, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
+
+    HWND cb_af = add_row_combo(5, L"Anisotropic Filtering:", IDC_COMBO_AF);
+    for (const wchar_t *l : kAfLabels) SendMessageW(cb_af, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
+
+    HWND cb_fps = add_row_combo(6, L"Target Frame Rate:", IDC_COMBO_FPS);
+    for (const wchar_t *l : kFpsLabels) SendMessageW(cb_fps, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
+
+    HWND cb_gpu = add_row_combo(7, L"DirectX 12 GPU:", IDC_COMBO_GPU);
+    for (const auto &g : app.gpus) SendMessageW(cb_gpu, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g.c_str()));
+
+    add_ctrl(app, 1, L"BUTTON", L"SMAA Anti-Aliasing", BS_AUTOCHECKBOX, 490, 128, 175, 24, IDC_CHK_SMAA);
+    add_ctrl(app, 1, L"BUTTON", L"V-Sync (No Tearing)", BS_AUTOCHECKBOX, 490, 162, 175, 24, IDC_CHK_VSYNC);
+    add_ctrl(app, 1, L"BUTTON", L"Show FPS Overlay", BS_AUTOCHECKBOX, 490, 196, 175, 24, IDC_CHK_SHOW_FPS);
+
+    // ---- Tab 2: Audio ----
+    add_ctrl(app, 2, L"STATIC", L"Audio Output", 0, 34, 124, 240, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 2, L"BUTTON", L"Enable Game Audio (Music, Voices & SFX)", BS_AUTOCHECKBOX, 34, 154, 340, 24, IDC_CHK_AUDIO_ENABLED);
+    add_ctrl(app, 2, L"STATIC", L"Master Volume:", 0, 34, 198, 120, 22);
+    HWND sl_vol = add_ctrl(app, 2, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 160, 192, 340, 30, IDC_SLIDER_VOLUME);
+    SendMessageW(sl_vol, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+    SendMessageW(sl_vol, TBM_SETTICFREQ, 10, 0);
+    add_ctrl(app, 2, L"STATIC", L"100%", 0, 512, 198, 60, 22, IDC_LABEL_VOLUME_VAL, 0, app.font_bold);
+    add_ctrl(app, 2, L"STATIC",
+             L"Driver '76 ReLifted decodes all 161 ATRAC3 soundtrack/dialogue tracks and PMF movie audio natively via FFmpeg.",
+             0, 34, 246, 620, 38);
+
+    // ---- Tab 3: Controls ----
+    add_ctrl(app, 3, L"STATIC", L"Native PC Controls (Keyboard, Mouse & Gamepad)", 0, 34, 122, 420, 20, 0, 0, app.font_bold);
+    const wchar_t *controls_text =
+        L"KEYBOARD & MOUSE\r\n"
+        L"  W / S               Accelerate (2x: Nitro) / Brake & Reverse (also Move On Foot)\r\n"
+        L"  A / D               Steer Left & Right / Move Laterally\r\n"
+        L"  Space               Handbrake (Circle)\r\n"
+        L"  F or E              Enter / Exit Vehicle (Triangle)\r\n"
+        L"  Left / Right Click  Fire Weapon (R) / Aim & Lock-On (L)\r\n"
+        L"  Middle Click or C   Look Behind          V : Thrill Cam / Slow Motion\r\n"
+        L"  H                   Horn                 Q / X / Wheel : Switch Target or Weapon\r\n"
+        L"  M or Tab            Map (Select)         R : Reload / Profile Menu (Square)\r\n"
+        L"  Arrows / Enter / Backspace / Esc         Menu Navigate / Confirm / Back / Pause\r\n"
+        L"  Left Shift / Alt + S                     Walk backward on foot without camera turn\r\n\r\n"
+        L"GAMEPAD (Xbox / PlayStation / SDL3 / XInput)\r\n"
+        L"  Left Stick          Steer / Move         RT / LT : Accelerate / Brake & Reverse\r\n"
+        L"  A / X / B / Y       Cross / Square / Circle (Handbrake) / Triangle (Enter/Exit)\r\n"
+        L"  RB / LB             Fire / Lock-On       D-Pad / Start / Back : Menus / Pause / Map";
+    add_ctrl(app, 3, L"EDIT", controls_text,
+             ES_MULTILINE | ES_READONLY | WS_BORDER | WS_VSCROLL,
+             34, 148, 628, 222, IDC_EDIT_CONTROLS_INFO, 0, app.font_mono);
+
+    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 386, 130, 22);
+    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 382, 220, 28, IDC_SLIDER_MOUSE_SENS);
+    SendMessageW(sl_ms, TBM_SETRANGE, TRUE, MAKELPARAM(1, 30));
+    SendMessageW(sl_ms, TBM_SETTICFREQ, 5, 0);
+    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 386, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 384, 160, 24, IDC_CHK_INVERT_Y);
+
+    // ---- Bottom Action Bar (always visible) ----
+    add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 464, 125, 36, IDC_BTN_SAVE);
+    add_ctrl(app, -1, L"BUTTON", L"Reset Defaults", BS_PUSHBUTTON, 152, 464, 125, 36, IDC_BTN_RESET);
+    add_ctrl(app, -1, L"BUTTON", L"PLAY DRIVER '76", BS_DEFPUSHBUTTON, 494, 462, 190, 40, IDC_BTN_PLAY, 0, app.font_bold);
+
+    show_tab(app, 0);
+}
+
+void paint_header(AppState &app, HDC hdc) {
+    RECT rc{};
+    GetClientRect(app.hwnd, &rc);
+
+    // Header banner (retro 70s Driver '76 dark crimson + warm amber stripe)
+    RECT header = {0, 0, rc.right, scale_dpi(app.hwnd, 68)};
+    HBRUSH dark = CreateSolidBrush(RGB(28, 22, 20));
+    FillRect(hdc, &header, dark);
+    DeleteObject(dark);
+
+    RECT stripe1 = {0, scale_dpi(app.hwnd, 62), rc.right, scale_dpi(app.hwnd, 65)};
+    HBRUSH crimson = CreateSolidBrush(RGB(178, 34, 34));
+    FillRect(hdc, &stripe1, crimson);
+    DeleteObject(crimson);
+
+    RECT stripe2 = {0, scale_dpi(app.hwnd, 65), rc.right, scale_dpi(app.hwnd, 68)};
+    HBRUSH amber = CreateSolidBrush(RGB(230, 145, 25));
+    FillRect(hdc, &stripe2, amber);
+    DeleteObject(amber);
+
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ old_font = SelectObject(hdc, app.font_title);
+    SetTextColor(hdc, RGB(248, 242, 232));
+    RECT title_rc = {scale_dpi(app.hwnd, 18), scale_dpi(app.hwnd, 10), rc.right - scale_dpi(app.hwnd, 190), scale_dpi(app.hwnd, 40)};
+    DrawTextW(hdc, L"DRIVER '76  RELIFTED", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, app.font_ui);
+    SetTextColor(hdc, RGB(210, 190, 165));
+    RECT sub_rc = {scale_dpi(app.hwnd, 20), scale_dpi(app.hwnd, 38), rc.right - scale_dpi(app.hwnd, 190), scale_dpi(app.hwnd, 58)};
+    DrawTextW(hdc, L"Native Windows x64 Port  |  DirectX 12  |  ULES-00740", -1, &sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // Status pill on top-right
+    const bool ready = app.disc_status.ready;
+    RECT pill = {rc.right - scale_dpi(app.hwnd, 158), scale_dpi(app.hwnd, 18),
+                 rc.right - scale_dpi(app.hwnd, 18), scale_dpi(app.hwnd, 44)};
+    HBRUSH pill_br = CreateSolidBrush(ready ? RGB(34, 120, 62) : RGB(168, 92, 20));
+    FillRect(hdc, &pill, pill_br);
+    DeleteObject(pill_br);
+    SelectObject(hdc, app.font_bold);
+    SetTextColor(hdc, RGB(255, 255, 255));
+    DrawTextW(hdc, ready ? L"READY TO PLAY" : L"SETUP REQUIRED", -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, old_font);
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    AppState *app = g_app;
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (app) paint_header(*app, hdc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_HSCROLL: {
+        if (app) {
+            const HWND src = reinterpret_cast<HWND>(lParam);
+            if (src == GetDlgItem(hwnd, IDC_SLIDER_VOLUME)) {
+                const int v = static_cast<int>(SendMessageW(src, TBM_GETPOS, 0, 0));
+                SetDlgItemTextW(hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(v) + L"%").c_str());
+            } else if (src == GetDlgItem(hwnd, IDC_SLIDER_MOUSE_SENS)) {
+                const int v = static_cast<int>(SendMessageW(src, TBM_GETPOS, 0, 0));
+                SetDlgItemTextW(hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(v).c_str());
+            }
+        }
+        return 0;
+    }
+    case WM_NOTIFY: {
+        const auto *hdr = reinterpret_cast<const NMHDR *>(lParam);
+        if (app && hdr->idFrom == IDC_TABS && hdr->code == TCN_SELCHANGE) {
+            const int sel = TabCtrl_GetCurSel(hdr->hwndFrom);
+            if (sel >= 0 && sel < 4) show_tab(*app, sel);
+        }
+        return 0;
+    }
+    case WM_COMMAND: {
+        if (!app) break;
+        switch (LOWORD(wParam)) {
+        case IDC_BTN_SELECT_ISO:
+            prompt_select_iso(*app);
+            return 0;
+        case IDC_BTN_VERIFY:
+            start_verify_copy(*app);
+            return 0;
+        case IDC_BTN_OPEN_SAVES: {
+            const auto saves = app->paths.bin_dir / "SAVEDATA";
+            std::error_code ec;
+            std::filesystem::create_directories(saves, ec);
+            ShellExecuteW(hwnd, L"open", saves.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+        case IDC_BTN_SAVE:
+            save_all_settings(*app);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Settings saved to PSPNative.ini and launcher.ini.");
+            return 0;
+        case IDC_BTN_RESET:
+            app->settings = d76::default_settings();
+            apply_settings_to_ui(*app);
+            save_all_settings(*app);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Defaults restored and saved.");
+            return 0;
+        case IDC_BTN_PLAY:
+            launch_game_process(*app, true);
+            return 0;
+        }
+        break;
+    }
+    case WM_EXTRACT_PROGRESS: {
+        auto *p = reinterpret_cast<ProgressPayload *>(lParam);
+        if (p && app) {
+            SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, p->percent, 0);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, p->message.c_str());
+        }
+        delete p;
+        return 0;
+    }
+    case WM_EXTRACT_DONE:
+    case WM_VERIFY_DONE: {
+        auto *res = reinterpret_cast<WorkResult *>(lParam);
+        if (res && app) {
+            app->disc_status = res->status;
+            refresh_disc_status_ui(*app);
+            SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, res->ok ? 100 : 0, 0);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, res->message.c_str());
+            set_busy(*app, false);
+            if (!res->ok) {
+                MessageBoxW(hwnd, res->message.c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+            } else if (msg == WM_VERIFY_DONE) {
+                MessageBoxW(hwnd, res->message.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        delete res;
+        return 0;
+    }
+    case WM_CLOSE:
+        if (app && app->busy.load()) {
+            MessageBoxW(hwnd, L"Please wait until disc verification/extraction finishes.", kAppTitle, MB_OK | MB_ICONINFORMATION);
+            return 0;
+        }
+        if (app) save_all_settings(*app);
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (app && app->worker.joinable()) app->worker.join();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&icc);
+
+    AppState app;
+    g_app = &app;
+    app.paths = resolve_runtime_paths();
+    app.settings = d76::default_settings();
+    d76::load_pspnative_ini(app.paths.pspnative_ini, app.settings);
+    d76::load_launcher_ini(app.paths.launcher_ini, app.settings);
+    app.gpus = enumerate_gpus();
+
+    std::string profile_err;
+    app.profile_loaded = d76::load_disc_profile(app.paths.profile_json, app.profile, profile_err);
+    if (app.profile_loaded) {
+        app.disc_status = d76::inspect_disc_data(app.paths.data_dir, app.profile, false);
+    }
+
+    // Optional --direct flag skips the launcher UI when the copy is already ready.
+    if (lpCmdLine && std::wstring(lpCmdLine).find(L"--direct") != std::wstring::npos && app.disc_status.ready) {
+        return launch_game_process(app, false) ? 0 : 1;
+    }
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = kClassName;
+    RegisterClassExW(&wc);
+
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT wr{0, 0, 700, 518};
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+
+    app.hwnd = CreateWindowExW(0, kClassName, kAppTitle, style,
+                               CW_USEDEFAULT, CW_USEDEFAULT,
+                               wr.right - wr.left, wr.bottom - wr.top,
+                               nullptr, nullptr, hInstance, nullptr);
+    if (!app.hwnd) return 1;
+
+    // Resize cleanly for current monitor DPI and center on screen.
+    const UINT dpi = GetDpiForWindow(app.hwnd);
+    RECT dr{0, 0, MulDiv(700, static_cast<int>(dpi), 96), MulDiv(518, static_cast<int>(dpi), 96)};
+    AdjustWindowRectExForDpi(&dr, style, FALSE, 0, dpi);
+    const int win_w = dr.right - dr.left;
+    const int win_h = dr.bottom - dr.top;
+    const int sx = (GetSystemMetrics(SM_CXSCREEN) - win_w) / 2;
+    const int sy = (GetSystemMetrics(SM_CYSCREEN) - win_h) / 2;
+    SetWindowPos(app.hwnd, nullptr, sx, sy, win_w, win_h, SWP_NOZORDER);
+
+    // Enable dark title bar on Windows 10/11 when supported.
+    const BOOL dark_bar = TRUE;
+    DwmSetWindowAttribute(app.hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_bar, sizeof(dark_bar));
+
+    app.font_ui = CreateFontW(-MulDiv(9, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                              DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    app.font_bold = CreateFontW(-MulDiv(9, static_cast<int>(dpi), 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    app.font_title = CreateFontW(-MulDiv(15, static_cast<int>(dpi), 72), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                 DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    app.font_mono = CreateFontW(-MulDiv(8, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                FIXED_PITCH | FF_MODERN, L"Consolas");
+
+    create_ui(app);
+    apply_settings_to_ui(app);
+    refresh_disc_status_ui(app);
+
+    ShowWindow(app.hwnd, nCmdShow);
+    UpdateWindow(app.hwnd);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(app.hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    DeleteObject(app.font_ui);
+    DeleteObject(app.font_bold);
+    DeleteObject(app.font_title);
+    DeleteObject(app.font_mono);
+    return 0;
+}

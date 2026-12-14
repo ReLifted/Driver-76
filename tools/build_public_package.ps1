@@ -33,6 +33,7 @@ $allowlistRoots = @(
     'cmake',
     'disc.py',
     'driver76.py',
+    'launcher',
     'profiles',
     'run.cmd',
     'src',

@@ -1,0 +1,201 @@
+#include "config.hpp"
+#include "disc_setup.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+std::string sha256_bytes(const std::vector<std::uint8_t> &data) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD obj_len = 0, res = 0;
+    assert(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0);
+    assert(BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&obj_len), sizeof(obj_len), &res, 0) == 0);
+    std::vector<std::uint8_t> obj(obj_len);
+    assert(BCryptCreateHash(alg, &hash, obj.data(), obj_len, nullptr, 0, 0) == 0);
+    if (!data.empty()) {
+        assert(BCryptHashData(hash, const_cast<PUCHAR>(data.data()), static_cast<ULONG>(data.size()), 0) == 0);
+    }
+    std::array<std::uint8_t, 32> digest{};
+    assert(BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) == 0);
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex(64, '0');
+    for (std::size_t i = 0; i < digest.size(); ++i) {
+        hex[i * 2] = kHex[digest[i] >> 4];
+        hex[i * 2 + 1] = kHex[digest[i] & 0xF];
+    }
+    return hex;
+}
+
+void write_u32_le(std::vector<std::uint8_t> &buf, std::size_t off, std::uint32_t v) {
+    buf[off + 0] = static_cast<std::uint8_t>(v & 0xFFu);
+    buf[off + 1] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    buf[off + 2] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    buf[off + 3] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+}
+
+void write_u32_be(std::vector<std::uint8_t> &buf, std::size_t off, std::uint32_t v) {
+    buf[off + 0] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+    buf[off + 1] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+    buf[off + 2] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+    buf[off + 3] = static_cast<std::uint8_t>(v & 0xFFu);
+}
+
+} // namespace
+
+int main() {
+    const auto tmp = std::filesystem::temp_directory_path() / "driver76_launcher_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
+
+    // 1. Round-trip PSPNative.ini preserving comments & unrelated keys.
+    const auto ini = tmp / "PSPNative.ini";
+    {
+        std::ofstream out(ini);
+        out << "; keep this comment\n[Display]\nFullscreen=false\nCustomKey=keep\n";
+    }
+    d76::LauncherSettings s = d76::default_settings();
+    assert(d76::load_pspnative_ini(ini, s));
+    assert(s.fullscreen == false);
+    s.fullscreen = true;
+    s.resolution_mode = "Custom";
+    s.width = 3840;
+    s.height = 2160;
+    s.internal_resolution_mode = "Custom";
+    s.internal_width = 3840;
+    s.internal_height = 2160;
+    s.msaa = 4;
+    s.anisotropic_filtering = 16;
+    s.audio_volume = 75;
+    s.mouse_sensitivity = 18;
+    s.invert_camera_y = true;
+    assert(d76::save_pspnative_ini(ini, s));
+
+    d76::LauncherSettings reloaded = d76::default_settings();
+    assert(d76::load_pspnative_ini(ini, reloaded));
+    assert(reloaded.fullscreen == true);
+    assert(reloaded.width == 3840 && reloaded.height == 2160);
+    assert(reloaded.internal_width == 3840 && reloaded.internal_height == 2160);
+    assert(reloaded.msaa == 4 && reloaded.anisotropic_filtering == 16);
+    assert(reloaded.audio_volume == 75);
+    assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
+
+    std::ifstream check_in(ini);
+    std::string raw((std::istreambuf_iterator<char>(check_in)), std::istreambuf_iterator<char>());
+    assert(raw.find("; keep this comment") != std::string::npos);
+    assert(raw.find("CustomKey=keep") != std::string::npos);
+
+    // 2. Round-trip launcher.ini.
+    const auto lini = tmp / "launcher.ini";
+    s.language = "es";
+    s.profile_name = "Ray76";
+    assert(d76::save_launcher_ini(lini, s));
+    d76::LauncherSettings lreloaded = d76::default_settings();
+    assert(d76::load_launcher_ini(lini, lreloaded));
+    assert(lreloaded.language == "es" && lreloaded.profile_name == "Ray76");
+
+    // 3. Parse the real ULES00740.json profile if present next to repo root.
+    const auto prof_path = std::filesystem::current_path() / "profiles" / "ULES00740.json";
+    if (std::filesystem::is_regular_file(prof_path)) {
+        d76::DiscProfile prof;
+        std::string err;
+        assert(d76::load_disc_profile(prof_path, prof, err));
+        assert(prof.id == "ULES00740");
+        assert(prof.version == "1.01");
+        assert(prof.files.size() == 15);
+    }
+
+    // 4. End-to-end synthetic ISO + ALL.PSP extraction (PMF movie + ATRAC3 audio).
+    {
+        // Build a minimal ALL.PSP with 2 entries: 1 PSMF0014 movie (2064 bytes) and 1 RIFF/0x0270 ATRAC3 (64 bytes).
+        const std::uint32_t header_and_table = 16u + 2u * 16u; // 48 bytes
+        const std::uint32_t movie_off = 64u;
+        const std::uint32_t movie_sz = 2064u;
+        const std::uint32_t audio_off = movie_off + movie_sz;
+        const std::uint32_t audio_sz = 64u;
+        std::vector<std::uint8_t> all_psp(audio_off + audio_sz, 0);
+        write_u32_le(all_psp, 0, 2);
+        write_u32_le(all_psp, 4, 2);
+        write_u32_le(all_psp, 8, 2);
+        write_u32_le(all_psp, 12, 2);
+        // Entry 0: movie
+        write_u32_le(all_psp, 16 + 0, 1);
+        write_u32_le(all_psp, 16 + 4, movie_off);
+        write_u32_le(all_psp, 16 + 8, movie_sz);
+        write_u32_le(all_psp, 16 + 12, movie_sz);
+        // Entry 1: audio
+        write_u32_le(all_psp, 32 + 0, 2);
+        write_u32_le(all_psp, 32 + 4, audio_off);
+        write_u32_le(all_psp, 32 + 8, audio_sz);
+        write_u32_le(all_psp, 32 + 12, audio_sz);
+        (void)header_and_table;
+
+        std::memcpy(all_psp.data() + movie_off, "PSMF0014", 8);
+        write_u32_be(all_psp, movie_off + 8, 2048u);
+        write_u32_be(all_psp, movie_off + 12, movie_sz - 2048u);
+
+        std::memcpy(all_psp.data() + audio_off, "RIFF", 4);
+        write_u32_le(all_psp, audio_off + 4, audio_sz - 8u);
+        std::memcpy(all_psp.data() + audio_off + 8, "WAVEfmt ", 8);
+        all_psp[audio_off + 20] = 0x70;
+        all_psp[audio_off + 21] = 0x02;
+
+        // Place ALL.PSP at LBA 1 (offset 2048) inside a synthetic ISO.
+        std::vector<std::uint8_t> iso_bytes(2048u + all_psp.size(), 0);
+        std::memcpy(iso_bytes.data() + 2048u, all_psp.data(), all_psp.size());
+        const auto iso_path = tmp / "synthetic.iso";
+        {
+            std::ofstream out(iso_path, std::ios::binary);
+            out.write(reinterpret_cast<const char *>(iso_bytes.data()), static_cast<std::streamsize>(iso_bytes.size()));
+        }
+
+        d76::DiscProfile synth{};
+        synth.id = "TEST00001";
+        synth.version = "1.00";
+        synth.iso_size = iso_bytes.size();
+        synth.iso_sha256 = sha256_bytes(iso_bytes);
+        synth.boot = "PSP_GAME/USRDIR/ALL.PSP";
+        synth.files.push_back({"PSP_GAME/USRDIR/ALL.PSP", 1, all_psp.size(), sha256_bytes(all_psp)});
+
+        const auto data_dir = tmp / "data";
+        std::string err;
+        int last_pct = -1;
+        const bool ok = d76::extract_iso_to_data(
+            iso_path, data_dir, synth,
+            [&](int pct, const std::string &) { last_pct = pct; },
+            err);
+        assert(ok && err.empty());
+        assert(last_pct == 100);
+        assert(std::filesystem::is_regular_file(data_dir / "disc" / "PSP_GAME" / "USRDIR" / "ALL.PSP"));
+        assert(std::filesystem::is_regular_file(data_dir / "movies" / (std::to_string(movie_off) + ".pmf")));
+        assert(std::filesystem::is_regular_file(data_dir / "audio" / (std::to_string(audio_off) + ".at3")));
+
+        const auto st = d76::inspect_disc_data(data_dir, synth, true);
+        assert(st.files_present == 1 && st.files_expected == 1);
+        assert(st.movies_present == 1 && st.audio_present == 1);
+
+        // Corrupt ISO should be rejected by SHA-256 verification.
+        synth.iso_sha256[0] = (synth.iso_sha256[0] == 'a') ? 'b' : 'a';
+        assert(!d76::extract_iso_to_data(iso_path, data_dir, synth, nullptr, err));
+        assert(err.find("SHA-256") != std::string::npos);
+    }
+
+    std::filesystem::remove_all(tmp, ec);
+    std::cout << "Launcher unit tests passed.\n";
+    return 0;
+}
