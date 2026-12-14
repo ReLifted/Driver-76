@@ -19,7 +19,21 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
 - Python 3.10+ and Git on your `PATH`.
 - Your own ISO copy of **Driver '76 (Europe)** (`ULES-00740` v1.01).
 
-## Building and Running
+## Getting Started
+
+### Windows Portable Build (Zero Build Tools Required)
+
+1. Download **`Driver76-ReLifted-0.1.0-Windows-x64.zip`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or package your own locally with `powershell -ExecutionPolicy Bypass -File tools/build_portable_package.ps1`).
+2. Extract the archive anywhere (no installer, administrator rights, Python, or Visual Studio required).
+3. Double-click **`Play-Driver76.bat`**, select your own European PSP **Driver '76** (`ULES-00740` v1.01) `.iso` when prompted on first launch, and play.
+
+### 1-Click Build from Source (Recommended for Developers)
+
+1. Download and extract **`Driver76-ReLifted-Source-0.1.0-*.zip`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or clone this repository).
+2. Double-click **`Build-ReLifted.bat`**.
+3. Select your own European PSP `.iso` (`ULES-00740` v1.01) when prompted. The assistant automatically checks/installs Git, Python, and Visual Studio x64 C++ Build Tools via `winget`, verifies your ISO read-only, compiles the native DirectX 12 executable, and launches the game.
+
+### Manual Command-Line Build
 
 1. Place your ISO inside the local `game-files/` folder (gitignored).
 2. Run the full build:
@@ -35,6 +49,18 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
    run.cmd --profile-name "Driver" --language en
    ```
    Supported `--language` values: `en` (default), `es`, `fr`, `de`, `it`.
+
+## Release Packaging
+
+- **Public source-and-tools archive (zero binaries or game assets):**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
+  ```
+- **Local Windows x64 portable archive (zero game assets; extracts from the player's ISO on first run):**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_portable_package.ps1 -Version 0.1.0
+  ```
+Both scripts write `.zip` and `.zip.sha256` files into `build/release/` (gitignored).
 
 ## PC Controls (Keyboard, Mouse, and Gamepad)
 
