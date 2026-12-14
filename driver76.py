@@ -115,16 +115,57 @@ def reached_vblank(output, code, target):
             and "PSPNative error:" not in output)
 
 
-def smoke(target, timeout):
+def check_frames(folder, output):
+    """Reject blank, frozen or truncated GPU captures on the startup test."""
+    header = b"P6\n480 272\n255\n"
+    frames = set()
+    for path in folder.glob("gpu_*.ppm"):
+        data = path.read_bytes()
+        if not data.startswith(header) or len(data) != len(header) + 480 * 272 * 3:
+            raise ValueError(f"Captura incompleta o de formato inesperado: {path.name}")
+        pixels = data[len(header):]
+        if len(set(pixels)) > 3:
+            frames.add(pixels)
+    if len(frames) < 2:
+        raise ValueError("Se esperaban al menos dos imágenes distintas con contenido.")
+    if not re.search(r"^\[mpeg\] decoded frame=[1-9]", output, re.MULTILINE):
+        raise ValueError("No se ha comprobado la decodificación del vídeo inicial.")
+    return len(frames)
+
+
+def check_profile(work, name):
+    save = work / "SAVEDATA/ULES00740001/00000000.000"
+    if not save.is_file() or save.stat().st_size != 41312:
+        raise ValueError("El perfil de prueba no se ha guardado completo.")
+    with save.open("rb") as stream:
+        if not stream.read(40).startswith((name + "\0").encode("utf-16le")):
+            raise ValueError("El nombre no se ha guardado en el perfil de prueba.")
+
+
+def smoke(target, timeout, profile=False, name="Jugador"):
     check_install()
+    if profile:
+        target = 3450
     run_dir = Path(tempfile.mkdtemp(prefix="boot-", dir=BUILD))
     log = run_dir / "boot.log"
     print(f"Prueba sin ventana · {log}", flush=True)
-    env = {**os.environ, "PSPRECOMP_STOP_VBLANK": str(target),
+    env = {**os.environ, "PSPRECOMP_STOP_VBLANK": str(target), "PSPRECOMP_MPEG_DIAG": "1",
            "PSPRECOMP_IO_DIAG": "1", "PSPRECOMP_HLE_HISTOGRAM": "1",
            "PSPRECOMP_DX12_GE_READBACK": "1", "PSPRECOMP_GE_GPU_DUMP_DIR": str(run_dir),
            "PSPRECOMP_GE_GPU_DUMP_EVERY": str(max(1, target // 6)),
            "PSPRECOMP_TRACE_ON_ERROR": "1", "PSPRECOMP_PORT_INPUT": "0"}
+    if profile:
+        # A fresh virtual stick opens the profile chooser after the warning.
+        # Confirm, move down to Create, accept the name, then confirm saving.
+        env = {k: v for k, v in env.items() if not k.startswith("PSPRECOMP_CTRL_PULSE")
+               and k != "PSPRECOMP_PAD_FILE"}
+        env.update(PSPRECOMP_FRAME_LIMIT="0", DRIVER76_PROFILE_NAME=name)
+        for suffix, start, button in [("", 2500, "0x4000"), ("2", 2880, "0x40"),
+                                      ("3", 3080, "0x4000"), ("4", 3340, "0x4000")]:
+            prefix = "PSPRECOMP_CTRL_PULSE" + suffix
+            env[prefix + "_BUTTONS"] = button
+            env[prefix + "_START_VBLANK"] = str(start)
+            env[prefix + "_END_VBLANK"] = str(start + 10)
     # Keep diagnostic settings and saved games separate from interactive play.
     with tempfile.TemporaryDirectory(dir=run_dir) as tmp:
         work = Path(tmp)
@@ -141,18 +182,26 @@ def smoke(target, timeout):
                 proc = subprocess.run([work / EXE.name, BOOT, DISC], cwd=work, env=env,
                                       stdout=stream, stderr=subprocess.STDOUT, timeout=timeout,
                                       creationflags=subprocess.CREATE_NO_WINDOW)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"Se agotaron los {timeout} segundos de prueba. Consulta {log}") from error
         finally:
             if (work / "PSPNative.log").is_file():
                 shutil.copyfile(work / "PSPNative.log", run_dir / "runtime.log")
             if (work / "PSPNative_crash.txt").is_file():
                 shutil.copyfile(work / "PSPNative_crash.txt", run_dir / "crash.txt")
-    output = log.read_text(encoding="utf-8", errors="replace")
-    for line in output.splitlines():
-        if line.startswith(("Runtime stopped:", "GE DirectX12:", "PSPNative error:", "Functions:")):
-            print(line)
-    if not reached_vblank(output, proc.returncode, target):
-        raise RuntimeError(f"No se alcanzó el objetivo de {target} VBlank. Salida {proc.returncode}.")
-    print(f"Se alcanzaron {target} VBlank. Falta validar el contenido de los fotogramas.")
+        output = log.read_text(encoding="utf-8", errors="replace")
+        for line in output.splitlines():
+            if line.startswith(("Runtime stopped:", "GE DirectX12:", "PSPNative error:", "Functions:")):
+                print(line)
+        if not reached_vblank(output, proc.returncode, target):
+            raise RuntimeError(f"No se alcanzó el objetivo de {target} VBlank. Salida {proc.returncode}.")
+        if target >= 120:
+            frames = check_frames(run_dir, output)
+            print(f"Vídeo decodificado y {frames} capturas distintas con contenido.")
+        if profile:
+            check_profile(work, name)
+            print("Perfil temporal verificado, incluido el nombre en UTF-16.")
+    print(f"Se alcanzaron {target} VBlank.")
 
 
 def main():
@@ -160,11 +209,16 @@ def main():
     parser.add_argument("action", choices=["verify", "prepare", "build", "smoke", "run"])
     parser.add_argument("--iso", type=Path)
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--vblanks", type=int, default=120)
-    parser.add_argument("--timeout", type=int, default=45)
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--vblanks", type=int, default=120)
+    checks.add_argument("--test-profile", action="store_true",
+                        help="Confirma el aviso, crea y comprueba un perfil temporal en 3450 VBlank.")
+    parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--profile-name", default="Jugador",
                         help="Nombre para el teclado virtual al crear un perfil.")
     args = parser.parse_args()
+    if args.test_profile and args.action != "smoke":
+        parser.error("--test-profile requiere la acción smoke.")
     if min(args.jobs, args.vblanks, args.timeout) < 1:
         parser.error("Se necesitan valores positivos.")
     if not 1 <= len(args.profile_name.strip()) <= 19 or any(
@@ -178,7 +232,7 @@ def main():
         if args.action == "build":
             build(args.jobs)
     elif args.action == "smoke":
-        smoke(args.vblanks, args.timeout)
+        smoke(args.vblanks, args.timeout, args.test_profile, args.profile_name.strip())
     else:
         check_install()
         env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip()}
