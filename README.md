@@ -1,4 +1,4 @@
-# Driver '76 — Native PC Port (Windows x64)
+# Driver '76 ReLifted — Native PC Port (Windows x64)
 
 A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v1.01) built with static AOT recompilation to C++20 via [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) and DirectX 12 rendering.
 
@@ -6,32 +6,37 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
 
 ## Current Status
 
+- Native Windows GUI Launcher (**`Driver 76 ReLifted.exe`**) with built-in SHA-256 ISO verification and extraction, language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and PC controls reference.
+- Standalone per-user Windows x64 GUI Installer (**`Driver76-ReLifted-0.1.0-Setup.exe`**) with LZX:21 compression, Start Menu & Desktop shortcuts, Add/Remove Programs integration, and a save-preserving `Uninstall.exe`.
+- Clean portable Windows x64 folder layout (`Driver 76 ReLifted.exe` + `data\`) bundling FFmpeg, SDL3, and MSVC x64 CRT redistributable DLLs — zero `.bat` scripts, Python, or compiler tools required to play.
 - SHA-256 verification of the `ULES-00740` v1.01 image and safe extraction of the 15 disc files plus indexing of `ALL.PSP` (2,638 assets, 52 PMF videos, and 161 ATRAC3 audio tracks).
-- Native Windows x64 boot on DirectX 12, configurable European language selection (`en`, `es`, `fr`, `de`, `it`), and virtual Memory Stick (`SAVEDATA/`) profile creation and loading.
-- Native PSMF/PMF video playback and FFmpeg-backed ATRAC3 music and voiceover decoding directly from `ALL.PSP`.
-- VBlank sub-interrupt (`#0`) dispatch and hardware-transformed DirectX 12 3D in-game frame presentation.
-- Support for up to 4K / native desktop rendering, controllers (SDL3 and XInput), and native PC keyboard/mouse controls.
-
-## Requirements
-
-- 64-bit Windows 10/11 with a DirectX 12 capable GPU.
-- Visual Studio 2022 / Build Tools with the x64 C++ toolset, CMake, and Ninja.
-- Python 3.10+ and Git on your `PATH`.
-- Your own ISO copy of **Driver '76 (Europe)** (`ULES-00740` v1.01).
+- Native Windows x64 boot on DirectX 12, configurable European language selection (`en`, `es`, `fr`, `de`, `it`), virtual Memory Stick (`SAVEDATA/`) profile creation/loading, PSMF/PMF video playback, FFmpeg ATRAC3 audio decoding, and VBlank sub-interrupt (`#0`) hardware-transformed 3D rendering.
 
 ## Getting Started
 
-### Windows Portable Build (Zero Build Tools Required)
+### Option 1: Windows x64 GUI Installer (Recommended for Players)
 
-1. Download **`Driver76-ReLifted-0.1.0-Windows-x64.zip`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or package your own locally with `powershell -ExecutionPolicy Bypass -File tools/build_portable_package.ps1`).
-2. Extract the archive anywhere (no installer, administrator rights, Python, or Visual Studio required).
-3. Double-click **`Play-Driver76.bat`**, select your own European PSP **Driver '76** (`ULES-00740` v1.01) `.iso` when prompted on first launch, and play.
+1. Download **`Driver76-ReLifted-0.1.0-Setup.exe`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or build it locally with `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1`).
+2. Run the installer (installs per-user to `%LOCALAPPDATA%\Programs\Driver 76 ReLifted` — no administrator prompt required).
+3. Launch **Driver '76 ReLifted**, click **Select ISO...** in the launcher to import your own European PSP **Driver '76** (`ULES-00740` v1.01) `.iso`, adjust Graphics/Audio/Controls as desired, and click **Play**.
 
-### 1-Click Build from Source (Recommended for Developers)
+### Option 2: Windows x64 Portable Archive (Zero Installation Required)
+
+1. Download and extract **`Driver76-ReLifted-0.1.0-Windows-x64.zip`** anywhere.
+2. Open the extracted **`Driver 76 ReLifted`** folder:
+   ```text
+   Driver 76 ReLifted\
+   ├── Driver 76 ReLifted.exe
+   └── data\
+   ```
+3. Run **`Driver 76 ReLifted.exe`**, select your European PSP `ULES-00740` `.iso` on first launch, and click **Play**.
+
+### Option 3: 1-Click Build from Source (Developers)
+
+Requirements: 64-bit Windows 10/11 (DX12 GPU), Visual Studio 2022+ x64 C++ Build Tools (with CMake & Ninja), Python 3.10+, Git, and your own `ULES-00740` v1.01 `.iso`.
 
 1. Download and extract **`Driver76-ReLifted-Source-0.1.0-*.zip`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or clone this repository).
-2. Double-click **`Build-ReLifted.bat`**.
-3. Select your own European PSP `.iso` (`ULES-00740` v1.01) when prompted. The assistant automatically checks/installs Git, Python, and Visual Studio x64 C++ Build Tools via `winget`, verifies your ISO read-only, compiles the native DirectX 12 executable, and launches the game.
+2. Double-click **`Build-ReLifted.bat`** (automatically installs missing tools via `winget`, verifies your ISO read-only, builds both `PSPNative.exe` and `Driver 76 ReLifted.exe`, and launches the game).
 
 ### Manual Command-Line Build
 
@@ -40,27 +45,32 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
    ```cmd
    build.cmd
    ```
-3. Launch the game:
+3. Launch the native GUI launcher:
    ```cmd
    run.cmd
    ```
-   Optional launch flags:
+   Or bypass the launcher and start the runtime directly:
    ```cmd
-   run.cmd --profile-name "Driver" --language en
+   run.cmd --direct --profile-name "Driver" --language en
    ```
    Supported `--language` values: `en` (default), `es`, `fr`, `de`, `it`.
 
 ## Release Packaging
 
-- **Public source-and-tools archive (zero binaries or game assets):**
+All packaging scripts write verified artifacts and `.sha256` checksums into `build/release/` (gitignored) and never include copyrighted game data or saves:
+
+- **Standalone Windows x64 GUI Installer (`Driver76-ReLifted-<version>-Setup.exe`):**
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1 -Version 0.1.0
   ```
-- **Local Windows x64 portable archive (zero game assets; extracts from the player's ISO on first run):**
+- **Portable Windows x64 Archive (`Driver76-ReLifted-<version>-Windows-x64.zip`):**
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_portable_package.ps1 -Version 0.1.0
   ```
-Both scripts write `.zip` and `.zip.sha256` files into `build/release/` (gitignored).
+- **Public Source & Tools Archive (`Driver76-ReLifted-Source-<version>-<commit>.zip`, zero binaries):**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
+  ```
 
 ## PC Controls (Keyboard, Mouse, and Gamepad)
 
@@ -92,18 +102,18 @@ Both scripts write `.zip` and `.zip.sha256` files into `build/release/` (gitigno
 - `RB` / `LB`: **Fire** / **Aim & lock-on**
 - D-Pad, `Start`, and `Select`/`Back`: menus, pause, and map
 
-## Graphics Configuration (4K, Fullscreen, Filtering)
+## Graphics & Audio Configuration
 
-The first build generates `build/native/bin/PSPNative.ini` (preserved across rebuilds). By default it uses your desktop resolution for both display output and 3D internal rendering (`ResolutionMode=Desktop`, `InternalResolutionMode=Desktop`, `Fullscreen=true`).
-
-You can edit `InternalResolutionMode`, `MSAA`, `SMAA`, `AnisotropicFiltering`, `UpscaleFilter` (`Bilinear`, `FSR`, `DLSS`), `VSync`, and `Volume` directly in that file.
+Use the **Graphics**, **Audio**, and **Controls** tabs in **`Driver 76 ReLifted.exe`** (which preserves comments and edits `data/PSPNative.ini` or `build/native/bin/PSPNative.ini` directly). Settings include output resolution, internal 3D render resolution (up to 4K / Desktop), upscaler (`Bilinear`, `Nearest`, `FSR`, `DLSS`), `MSAA`, `SMAA`, `AnisotropicFiltering`, `VSync`, frame rate cap, GPU adapter selection, master volume, mouse sensitivity, and Y-axis inversion.
 
 ## Automated Tests
 
 ```cmd
-python -m unittest discover -s tests
+python -m unittest discover -s tests -v
+build\launcher\launcher_tests.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_installer_lifecycle.ps1
 python driver76.py smoke --test-profile
 python driver76.py smoke --test-gameplay
 ```
 
-Headless smoke tests run inside an isolated temporary directory so your normal save files are never modified.
+Headless smoke tests and installer lifecycle tests run inside isolated temporary directories so your normal save files and settings are never modified.
