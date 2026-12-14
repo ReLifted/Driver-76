@@ -125,11 +125,21 @@ function(driver76_profile)
     list(APPEND sources "${adapted}")
 
     # Replace the generic GTA VCS keyboard/gamepad bindings with Driver '76's
-    # native PC driving and action controls (WASD accelerate/brake/steer,
-    # Space handbrake, F/E enter/exit, LMB shoot, RMB aim, RT/LT gas/brake).
+    # native PC keyboard/mouse controls and native PSP 1:1 gamepad controls
+    # (with optional ModernControlScheme=true for RT/LT gas/brake).
     set(orig_window "${CMAKE_SOURCE_DIR}/host/display_window.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_window}" "${src}/controls.inl")
     file(READ "${orig_window}" window_src)
+    # Fall through to XInput if SDL3 port_input initializes with no connected pad.
+    set(sdl_fallback_from "        port_input_pad(0, &p);\n        if (!p.connected) return false;")
+    set(sdl_fallback_end "        shaped = true;\n        return true;\n    }")
+    string(FIND "${window_src}" "${sdl_fallback_from}" sfirst)
+    string(FIND "${window_src}" "${sdl_fallback_end}" slast)
+    if(sfirst EQUAL -1 OR slast LESS_EQUAL sfirst)
+        message(FATAL_ERROR "Cannot find SDL3 port_input pad reader in display_window.cpp")
+    endif()
+    string(REPLACE "${sdl_fallback_from}" "        port_input_pad(0, &p);\n        if (p.connected) {" window_src "${window_src}")
+    string(REPLACE "${sdl_fallback_end}" "        shaped = true;\n        return true;\n        }\n    }" window_src "${window_src}")
     set(kb_start "constexpr KeyBinding kKeyBindings[] = {")
     set(kb_end "// WASD drives the analog stick rather than the D-pad")
     string(FIND "${window_src}" "${kb_start}" kfirst)
@@ -160,7 +170,7 @@ function(driver76_profile)
     math(EXPR tend "${tlast} + ${tlen}")
     string(SUBSTRING "${window_src}" 0 ${tfirst} tbefore)
     string(SUBSTRING "${window_src}" ${tend} -1 tafter)
-    set(window_src "${tbefore}if (pad.gamepad.right_trigger > 64u) { input.accelerate = true; input.buttons |= kPspCross; }\n            if (pad.gamepad.left_trigger > 64u) { input.brake = true; input.buttons |= kPspSquare; }${tafter}")
+    set(window_src "${tbefore}if (controls.modern_control_scheme) {\n                if (pad.gamepad.right_trigger > 64u) { input.accelerate = true; input.buttons |= kPspCross; }\n                if (pad.gamepad.left_trigger > 64u) { input.brake = true; input.buttons |= kPspSquare; }\n            } else {\n                // Native PSP gamepad layout: L1/L2 -> PSP L, R1/R2 -> PSP R, face buttons 1:1.\n                if (pad.gamepad.left_trigger > 64u) input.buttons |= kPspLTrigger;\n                if (pad.gamepad.right_trigger > 64u) input.buttons |= kPspRTrigger;\n            }${tafter}")
     set(adapted_window "${CMAKE_BINARY_DIR}/driver76_display_window.cpp")
     file(CONFIGURE OUTPUT "${adapted_window}" CONTENT "${window_src}" @ONLY)
     if(NOT orig_window IN_LIST sources)

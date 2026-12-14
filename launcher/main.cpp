@@ -60,6 +60,7 @@ enum ControlId : int {
 
     // Tab 3: Controls
     IDC_EDIT_CONTROLS_INFO = 500,
+    IDC_COMBO_GAMEPAD_MODE,
     IDC_SLIDER_MOUSE_SENS,
     IDC_LABEL_MOUSE_VAL,
     IDC_CHK_INVERT_Y,
@@ -347,6 +348,7 @@ void apply_settings_to_ui(AppState &app) {
     SetDlgItemTextW(app.hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(s.audio_volume) + L"%").c_str());
 
     // Controls
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_GAMEPAD_MODE, CB_SETCURSEL, s.modern_gamepad_triggers ? 1 : 0, 0);
     SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_SETPOS, TRUE, s.mouse_sensitivity);
     SetDlgItemTextW(app.hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(s.mouse_sensitivity).c_str());
     CheckDlgButton(app.hwnd, IDC_CHK_INVERT_Y, s.invert_camera_y ? BST_CHECKED : BST_UNCHECKED);
@@ -406,6 +408,7 @@ void read_settings_from_ui(AppState &app) {
     s.audio_enabled = (IsDlgButtonChecked(app.hwnd, IDC_CHK_AUDIO_ENABLED) == BST_CHECKED);
     s.audio_volume = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_VOLUME, TBM_GETPOS, 0, 0));
 
+    s.modern_gamepad_triggers = (SendDlgItemMessageW(app.hwnd, IDC_COMBO_GAMEPAD_MODE, CB_GETCURSEL, 0, 0) == 1);
     s.mouse_sensitivity = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_GETPOS, 0, 0));
     s.invert_camera_y = (IsDlgButtonChecked(app.hwnd, IDC_CHK_INVERT_Y) == BST_CHECKED);
 }
@@ -643,33 +646,37 @@ void create_ui(AppState &app) {
              0, 34, 246, 620, 38);
 
     // ---- Tab 3: Controls ----
-    add_ctrl(app, 3, L"STATIC", L"Native PC Controls (Keyboard, Mouse & Gamepad)", 0, 34, 122, 420, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 3, L"STATIC", L"Controls (Native PC Keyboard/Mouse & Native PSP Gamepad)", 0, 34, 122, 480, 20, 0, 0, app.font_bold);
     const wchar_t *controls_text =
-        L"KEYBOARD & MOUSE\r\n"
-        L"  W / S               Accelerate (2x: Nitro) / Brake & Reverse (also Move On Foot)\r\n"
-        L"  A / D               Steer Left & Right / Move Laterally\r\n"
-        L"  Space               Handbrake (Circle)\r\n"
-        L"  F or E              Enter / Exit Vehicle (Triangle)\r\n"
-        L"  Left / Right Click  Fire Weapon (R) / Aim & Lock-On (L)\r\n"
-        L"  Middle Click or C   Look Behind          V : Thrill Cam / Slow Motion\r\n"
-        L"  H                   Horn                 Q / X / Wheel : Switch Target or Weapon\r\n"
-        L"  M or Tab            Map (Select)         R : Reload / Profile Menu (Square)\r\n"
-        L"  Arrows / Enter / Backspace / Esc         Menu Navigate / Confirm / Back / Pause\r\n"
-        L"  Left Shift / Alt + S                     Walk backward on foot without camera turn\r\n\r\n"
-        L"GAMEPAD (Xbox / PlayStation / SDL3 / XInput)\r\n"
-        L"  Left Stick          Steer / Move         RT / LT : Accelerate / Brake & Reverse\r\n"
-        L"  A / X / B / Y       Cross / Square / Circle (Handbrake) / Triangle (Enter/Exit)\r\n"
-        L"  RB / LB             Fire / Lock-On       D-Pad / Start / Back : Menus / Pause / Map";
+        L"GAMEPAD — NATIVE PSP CONTROLS (Default, Xbox / PlayStation / SDL3 / XInput)\r\n"
+        L"  Left Stick / D-Pad  PSP Analog Nub / PSP D-Pad\r\n"
+        L"  A (Cross) / X (Sq)  Accelerate & Confirm (Cross) / Brake, Reverse & Reload (Square)\r\n"
+        L"  B (Circle) / Y (Tr) Handbrake & Cancel (Circle) / Enter & Exit Vehicle (Triangle)\r\n"
+        L"  LB or LT (L1 / L2)  PSP L Trigger (Aim / Lock-On / Look Left)\r\n"
+        L"  RB or RT (R1 / R2)  PSP R Trigger (Fire / Look Right)  [Optional: RT/LT Gas/Brake below]\r\n"
+        L"  Start / Back        Pause & Skip (Start) / Map (Select)\r\n\r\n"
+        L"KEYBOARD & MOUSE (Native PC Layout)\r\n"
+        L"  W / S / A / D       Accelerate (2x: Nitro) / Brake & Reverse / Steer & Move\r\n"
+        L"  Space / F or E      Handbrake (Circle) / Enter & Exit Vehicle (Triangle)\r\n"
+        L"  Left / Right Click  Fire (R) / Aim & Lock-On (L)     Middle or C : Look Behind\r\n"
+        L"  V / H / Q,X,Wheel   Thrill Cam / Horn / Switch Target, Weapon or Track\r\n"
+        L"  M or Tab / R        Map (Select) / Reload & Profile Menu (Square)\r\n"
+        L"  Arrows / Enter / Backspace / Esc   Menu Navigate / Confirm / Back / Pause";
     add_ctrl(app, 3, L"EDIT", controls_text,
              ES_MULTILINE | ES_READONLY | WS_BORDER | WS_VSCROLL,
-             34, 148, 628, 222, IDC_EDIT_CONTROLS_INFO, 0, app.font_mono);
+             34, 146, 628, 200, IDC_EDIT_CONTROLS_INFO, 0, app.font_mono);
 
-    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 386, 130, 22);
-    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 382, 220, 28, IDC_SLIDER_MOUSE_SENS);
+    add_ctrl(app, 3, L"STATIC", L"Gamepad Layout:", 0, 34, 360, 130, 22);
+    HWND cb_pad = add_ctrl(app, 3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 168, 356, 494, 120, IDC_COMBO_GAMEPAD_MODE);
+    SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Native PSP (Default — A/Cross Gas, X/Square Brake, L1/L2 = L, R1/R2 = R)"));
+    SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Modern Triggers (RT/R2 Gas, LT/L2 Brake, L1/R1 = L/R)"));
+
+    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 398, 130, 22);
+    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 394, 220, 28, IDC_SLIDER_MOUSE_SENS);
     SendMessageW(sl_ms, TBM_SETRANGE, TRUE, MAKELPARAM(1, 30));
     SendMessageW(sl_ms, TBM_SETTICFREQ, 5, 0);
-    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 386, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
-    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 384, 160, 24, IDC_CHK_INVERT_Y);
+    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 398, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 396, 160, 24, IDC_CHK_INVERT_Y);
 
     // ---- Bottom Action Bar (always visible) ----
     add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 464, 125, 36, IDC_BTN_SAVE);

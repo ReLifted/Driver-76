@@ -93,14 +93,18 @@ All packaging scripts write verified artifacts and `.sha256` checksums into `bui
 - `Esc`: **Pause / skip cutscenes** (`Start`)
 - `M` or `Tab`: **Map** (`Select`)
 
-### Gamepad (Xbox, PlayStation, and generic via SDL3 / XInput)
-- Left Stick: steer and move
-- `RT` / `A` (`Cross`): **Accelerate**
-- `LT` / `X` (`Square`): **Brake / Reverse**
-- `B` (`Circle`): **Handbrake**
-- `Y` (`Triangle`): **Enter / exit vehicle**
-- `RB` / `LB`: **Fire** / **Aim & lock-on**
-- D-Pad, `Start`, and `Select`/`Back`: menus, pause, and map
+### Gamepad — Native PSP Controls (Default, Xbox / PlayStation / Generic via SDL3 & XInput)
+- **Left Stick**: PSP Analog Nub (steer and move)
+- **D-Pad**: PSP D-Pad (menus, look behind, Thrill Cam, target/weapon switching)
+- **`A` / `Cross (×)`**: PSP **Cross** — Accelerate (double-tap for Nitro) / Confirm in menus
+- **`X` / `Square (□)`**: PSP **Square** — Brake & Reverse / Reload / Profile menu
+- **`B` / `Circle (○)`**: PSP **Circle** — Handbrake / Back & Cancel
+- **`Y` / `Triangle (△)`**: PSP **Triangle** — Enter / exit vehicle
+- **`LB` / `L1` or `LT` / `L2`**: PSP **L Trigger** — Aim & lock-on / Look left
+- **`RB` / `R1` or `RT` / `R2`**: PSP **R Trigger** — Fire weapon / Look right
+- **`Start` / `Options`** & **`Back` / `Select` / `Share`**: Pause (`Start`) & Map (`Select`)
+
+> Prefer modern trigger driving? Switch **Gamepad Layout** in the launcher's **Controls** tab (or set `ModernControlScheme=true` in `PSPNative.ini`) to map `RT`/`R2` to Accelerate and `LT`/`L2` to Brake/Reverse while keeping `LB`/`RB` as PSP `L`/`R`.
 
 ## Graphics & Audio Configuration
 

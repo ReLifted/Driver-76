@@ -177,6 +177,7 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
         } else if (section == "Controls") {
             if (k == "MouseSensitivity") s.mouse_sensitivity = std::clamp(parse_int(v, s.mouse_sensitivity), 1, 50);
             else if (k == "InvertCameraY") s.invert_camera_y = parse_bool(v, s.invert_camera_y);
+            else if (k == "ModernControlScheme") s.modern_gamepad_triggers = parse_bool(v, s.modern_gamepad_triggers);
         }
     }
     return true;
@@ -217,6 +218,7 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
     updates["Controls"] = {
         {"MouseSensitivity", std::to_string(s.mouse_sensitivity)},
         {"InvertCameraY", bool_str(s.invert_camera_y)},
+        {"ModernControlScheme", bool_str(s.modern_gamepad_triggers)},
     };
     return update_ini_file(path, updates);
 }

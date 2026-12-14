@@ -84,6 +84,7 @@ int main() {
     s.audio_volume = 75;
     s.mouse_sensitivity = 18;
     s.invert_camera_y = true;
+    s.modern_gamepad_triggers = true;
     assert(d76::save_pspnative_ini(ini, s));
 
     d76::LauncherSettings reloaded = d76::default_settings();
@@ -94,6 +95,7 @@ int main() {
     assert(reloaded.msaa == 4 && reloaded.anisotropic_filtering == 16);
     assert(reloaded.audio_volume == 75);
     assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
+    assert(reloaded.modern_gamepad_triggers == true);
 
     std::ifstream check_in(ini);
     std::string raw((std::istreambuf_iterator<char>(check_in)), std::istreambuf_iterator<char>());

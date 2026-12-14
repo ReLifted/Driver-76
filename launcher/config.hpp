@@ -35,6 +35,7 @@ struct LauncherSettings {
     // Controls
     int mouse_sensitivity = 12;
     bool invert_camera_y = false;
+    bool modern_gamepad_triggers = false; // false = Native PSP 1:1 (default), true = RT/LT Gas/Brake
 
     // Launcher-only preferences (saved in launcher.ini)
     std::string language = "en"; // en | es | fr | de | it
