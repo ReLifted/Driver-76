@@ -12,7 +12,7 @@
     const auto output = mem.load32(field + 0x28u);
     const auto limit = mem.load32(field + 0x30u);
     const auto *configured = _wgetenv(L"DRIVER76_PROFILE_NAME");
-    const std::wstring_view name = configured && *configured ? configured : L"Jugador";
+    const std::wstring_view name = configured && *configured ? configured : L"Player";
     if (std::getenv("PSPRECOMP_IO_DIAG"))
         std::cerr << "[driver76] OSK capacity=" << capacity << " limit=" << limit << "\n";
     if (capacity < 2u || capacity > 1024u || !mem.contains(output, capacity * 2u)) {

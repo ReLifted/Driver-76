@@ -29,7 +29,7 @@ def get_framework():
         execute("git", "init", "-q", RECOMP)
         execute("git", "-C", RECOMP, "remote", "add", "origin", REMOTE)
     if not (RECOMP / ".git").is_dir():
-        raise ValueError(f"Revisa la carpeta de dependencia {RECOMP}")
+        raise ValueError(f"Check the dependency checkout at {RECOMP}")
     git = ["git", "-C", RECOMP]
     head = subprocess.run([*git, "rev-parse", "--verify", "--quiet", "HEAD"],
                           capture_output=True, text=True, check=False).stdout.strip()
@@ -37,7 +37,7 @@ def get_framework():
         execute(*git, "fetch", "--depth=1", "origin", REVISION)
         execute(*git, "checkout", "--detach", REVISION)
     elif head != REVISION:
-        raise ValueError(f"La revisión local de PSPRecomp no coincide con {REVISION}")
+        raise ValueError(f"Local PSPRecomp revision does not match {REVISION}")
 
 
 def compile_target(folder, jobs, targets, *options):
@@ -46,7 +46,7 @@ def compile_target(folder, jobs, targets, *options):
             "-DPSPRECOMP_MSVC_MP_JOBS=1", *options)
     # Localized MSVC can print every included header. Keep the full log on disk.
     log = BUILD / f"{folder.name}.log"
-    print(f"Compilando {', '.join(targets)} · {log}", flush=True)
+    print(f"Building {', '.join(targets)} · {log}", flush=True)
     with log.open("wb") as output:
         result = subprocess.run(["cmake", "--build", folder, "--parallel", str(jobs),
                                  "--target", *targets], cwd=ROOT, stdout=output,
@@ -54,12 +54,12 @@ def compile_target(folder, jobs, targets, *options):
     if result.returncode:
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
         print("\n".join(line for line in lines if "error " in line.lower())[:2400])
-        raise RuntimeError(f"No se pudo compilar. Consulta {log}")
+        raise RuntimeError(f"Build failed. Check {log}")
 
 
 def build(jobs):
     if not all(shutil.which(x) for x in ("git", "cmake", "ninja", "cl")):
-        raise RuntimeError("Usa build.cmd para cargar Visual Studio, CMake y Ninja.")
+        raise RuntimeError("Run build.cmd to load Visual Studio, CMake, and Ninja.")
     get_framework()
     tools = BUILD / "tools"
     compile_target(tools, jobs, ["psp_recomp", "psp_analyze"], "-DPSPRECOMP_PROFILE=")
@@ -70,14 +70,14 @@ def build(jobs):
     if (data["sha256"] != PROFILE["files"][PROFILE["boot"]]["sha256"]
             or data["module"]["name"] != "DriverPSP" or data["relocations"]["invalid"]
             or data["relocations"]["unsupported"]):
-        raise ValueError("El ejecutable de PSP no ha superado el análisis.")
+        raise ValueError("PSP executable failed static analysis.")
     generated = BUILD / "gen"
     # Generate in isolation so a failed run cannot leave partial input for CMake.
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         new = Path(tmp) / "gen"
         execute(tools / "psp_recomp.exe", BOOT, "--auto", new, base, "0x8000")
         if not (new / "generated_registry.cpp").is_file():
-            raise ValueError("No se ha generado el registro de funciones.")
+            raise ValueError("Failed to generate the recompiled function registry.")
         generated.mkdir(exist_ok=True)
         for stale in generated.glob("generated_unit_*.cpp"):
             if not (new / stale.name).exists():
@@ -94,18 +94,18 @@ def build(jobs):
                    f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
                    "-DPSPRECOMP_GENERATED_OPT_LEVEL=1",
                    f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
-    print(f"Compilación terminada: {EXE}")
+    print(f"Build completed: {EXE}")
 
 
 def check_install():
     if not EXE.is_file():
-        raise ValueError("Primero ejecuta build.cmd.")
+        raise ValueError("Run build.cmd first.")
     if not BOOT.is_file() or digest(BOOT) != PROFILE["files"][PROFILE["boot"]]["sha256"]:
-        raise ValueError("BOOT.BIN no coincide con la versión compilada. Repite la preparación.")
+        raise ValueError("BOOT.BIN does not match the compiled profile. Re-run prepare.")
     for name, info in PROFILE["files"].items():
         file = DISC / name
         if not file.is_file() or file.stat().st_size != info["size"]:
-            raise ValueError(f"Archivo ausente o incompleto: {name}")
+            raise ValueError(f"Missing or incomplete disc file: {name}")
 
 
 def reached_vblank(output, code, target):
@@ -122,37 +122,37 @@ def check_frames(folder, output):
     for path in folder.glob("gpu_*.ppm"):
         data = path.read_bytes()
         if not data.startswith(header) or len(data) != len(header) + 480 * 272 * 3:
-            raise ValueError(f"Captura incompleta o de formato inesperado: {path.name}")
+            raise ValueError(f"Incomplete or unexpected GPU capture format: {path.name}")
         pixels = data[len(header):]
         if len(set(pixels)) > 3:
             frames.add(pixels)
     if len(frames) < 2:
-        raise ValueError("Se esperaban al menos dos imágenes distintas con contenido.")
+        raise ValueError("Expected at least two distinct non-blank GPU captures.")
     if not re.search(r"^\[mpeg\] decoded frame=[1-9]", output, re.MULTILINE):
-        raise ValueError("No se ha comprobado la decodificación del vídeo inicial.")
+        raise ValueError("Opening movie decoding was not observed.")
     return len(frames)
 
 
 def check_profile(work, name):
     save = work / "SAVEDATA/ULES00740001/00000000.000"
     if not save.is_file() or save.stat().st_size != 41312:
-        raise ValueError("El perfil de prueba no se ha guardado completo.")
+        raise ValueError("Disposable test profile was not saved completely.")
     with save.open("rb") as stream:
         if not stream.read(40).startswith((name + "\0").encode("utf-16le")):
-            raise ValueError("El nombre no se ha guardado en el perfil de prueba.")
+            raise ValueError("Entered profile name was not written to the test save.")
 
 
 def check_gameplay(output):
     """Require hardware-transformed 3D draws, ATRAC3 decode and clean disc reads."""
     if not re.search(r"^GE DirectX12:.*\bhw_draws=[1-9]\d*\b", output, re.MULTILINE):
-        raise ValueError("No se han registrado llamadas 3D por hardware en DirectX 12.")
+        raise ValueError("No hardware-transformed DirectX 12 3D draws were recorded.")
     if not re.search(r'^\[atrac\] decoder opened id-source="[^"]+\.at3"', output, re.MULTILINE):
-        raise ValueError("No se ha comprobado la decodificación de pistas ATRAC3.")
+        raise ValueError("ATRAC3 audio decoding was not observed.")
     if not re.search(r"^\[disc-read-summary\] .*zero_filled=0 .*open_failures=0\b", output, re.MULTILINE):
-        raise ValueError("Se detectaron lecturas incompletas o errores al cargar el mundo.")
+        raise ValueError("Incomplete reads or open failures detected while loading the world.")
 
 
-def smoke(target, timeout, profile=False, gameplay=False, name="Jugador"):
+def smoke(target, timeout, profile=False, gameplay=False, name="Player", language="en"):
     check_install()
     if gameplay:
         target = 4600
@@ -161,12 +161,13 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Jugador"):
         target = 3450
     run_dir = Path(tempfile.mkdtemp(prefix="boot-", dir=BUILD))
     log = run_dir / "boot.log"
-    print(f"Prueba sin ventana · {log}", flush=True)
+    print(f"Headless check · {log}", flush=True)
     env = {**os.environ, "PSPRECOMP_STOP_VBLANK": str(target), "PSPRECOMP_MPEG_DIAG": "1",
            "PSPRECOMP_ATRAC_DIAG": "1", "PSPRECOMP_IO_DIAG": "1", "PSPRECOMP_HLE_HISTOGRAM": "1",
            "PSPRECOMP_DX12_GE_READBACK": "1", "PSPRECOMP_GE_GPU_DUMP_DIR": str(run_dir),
            "PSPRECOMP_GE_GPU_DUMP_EVERY": str(max(1, target // 6)),
-           "PSPRECOMP_TRACE_ON_ERROR": "1", "PSPRECOMP_PORT_INPUT": "0"}
+           "PSPRECOMP_TRACE_ON_ERROR": "1", "PSPRECOMP_PORT_INPUT": "0",
+           "DRIVER76_LANGUAGE": language}
     if profile or gameplay:
         # A fresh virtual stick opens the profile chooser after the warning.
         # Confirm, move down to Create, accept the name, then confirm saving.
@@ -200,7 +201,7 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Jugador"):
                                       stdout=stream, stderr=subprocess.STDOUT, timeout=timeout,
                                       creationflags=subprocess.CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired as error:
-            raise RuntimeError(f"Se agotaron los {timeout} segundos de prueba. Consulta {log}") from error
+            raise RuntimeError(f"Timed out after {timeout}s. Check {log}") from error
         finally:
             if (work / "PSPNative.log").is_file():
                 shutil.copyfile(work / "PSPNative.log", run_dir / "runtime.log")
@@ -211,17 +212,17 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Jugador"):
             if line.startswith(("Runtime stopped:", "GE DirectX12:", "PSPNative error:", "Functions:")):
                 print(line)
         if not reached_vblank(output, proc.returncode, target):
-            raise RuntimeError(f"No se alcanzó el objetivo de {target} VBlank. Salida {proc.returncode}.")
+            raise RuntimeError(f"Did not reach target {target} VBlanks (exit code {proc.returncode}).")
         if target >= 120:
             frames = check_frames(run_dir, output)
-            print(f"Vídeo decodificado y {frames} capturas distintas con contenido.")
+            print(f"Opening video decoded and {frames} distinct non-blank captures verified.")
         if profile or gameplay:
             check_profile(work, name)
-            print("Perfil temporal verificado, incluido el nombre en UTF-16.")
+            print("Disposable profile verified, including UTF-16LE name.")
         if gameplay:
             check_gameplay(output)
-            print("Escena 3D por hardware en DirectX 12 y audio ATRAC3 verificados.")
-    print(f"Se alcanzaron {target} VBlank.")
+            print("Hardware-transformed DirectX 12 3D rendering and ATRAC3 audio verified.")
+    print(f"Reached {target} VBlanks.")
 
 
 def main():
@@ -232,20 +233,22 @@ def main():
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--vblanks", type=int, default=120)
     checks.add_argument("--test-profile", action="store_true",
-                        help="Confirma el aviso, crea y comprueba un perfil temporal en 3450 VBlank.")
+                        help="Dismiss the warning, create and verify a disposable profile at 3450 VBlanks.")
     checks.add_argument("--test-gameplay", action="store_true",
-                        help="Crea un perfil, salta la intro y verifica el renderizado 3D y audio ATRAC3 en 4600 VBlank.")
+                        help="Create a profile, skip the intro and verify 3D rendering and ATRAC3 audio at 4600 VBlanks.")
     parser.add_argument("--timeout", type=int, default=90)
-    parser.add_argument("--profile-name", default="Jugador",
-                        help="Nombre para el teclado virtual al crear un perfil.")
+    parser.add_argument("--profile-name", default="Player",
+                        help="Profile name supplied to the PSP on-screen keyboard.")
+    parser.add_argument("--language", choices=["en", "es", "fr", "de", "it"], default="en",
+                        help="PSP system language for the European release (default: en).")
     args = parser.parse_args()
     if (args.test_profile or args.test_gameplay) and args.action != "smoke":
-        parser.error("--test-profile y --test-gameplay requieren la acción smoke.")
+        parser.error("--test-profile and --test-gameplay require the smoke action.")
     if min(args.jobs, args.vblanks, args.timeout) < 1:
-        parser.error("Se necesitan valores positivos.")
+        parser.error("Numeric options must be positive.")
     if not 1 <= len(args.profile_name.strip()) <= 19 or any(
             not c.isprintable() or ord(c) > 0xffff for c in args.profile_name):
-        parser.error("Usa un nombre de 1 a 19 caracteres sin caracteres de control ni emojis.")
+        parser.error("Use a profile name of 1 to 19 printable BMP characters.")
     if args.action == "verify":
         verify_image(select_iso(args.iso), PROFILE)
     elif args.action in ("prepare", "build"):
@@ -254,10 +257,12 @@ def main():
         if args.action == "build":
             build(args.jobs)
     elif args.action == "smoke":
-        smoke(args.vblanks, args.timeout, args.test_profile, args.test_gameplay, args.profile_name.strip())
+        smoke(args.vblanks, args.timeout, args.test_profile, args.test_gameplay,
+              args.profile_name.strip(), args.language)
     else:
         check_install()
-        env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip()}
+        env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip(),
+               "DRIVER76_LANGUAGE": args.language}
         return subprocess.call([EXE, BOOT, DISC], cwd=BIN, env=env)
     return 0
 

@@ -66,7 +66,7 @@ function(driver76_profile)
     file(READ "${stick}" devctl)
     set(host "${before}${devctl}\n${after}")
     string(REPLACE "case 8u: value = 1u; break;                     // language: English"
-                   "case 8u: value = 3u; break; // Spanish" host "${host}")
+                   "case 8u: {\n                    const char *lang = std::getenv(\"DRIVER76_LANGUAGE\");\n                    value = 1u;\n                    if (lang) {\n                        if (std::strcmp(lang, \"fr\") == 0) value = 2u;\n                        else if (std::strcmp(lang, \"es\") == 0) value = 3u;\n                        else if (std::strcmp(lang, \"de\") == 0) value = 4u;\n                        else if (std::strcmp(lang, \"it\") == 0) value = 5u;\n                    }\n                    break;\n                }" host "${host}")
     # PSPRecomp only dispatches VBlank sub-interrupt #15 (GTA VCS) and only
     # presents inside sceDisplayWaitVblankStart. Driver '76 flips in-game frames
     # via VBlank sub-interrupt #0 and skips WaitVblankStart when the flip ran.

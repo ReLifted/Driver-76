@@ -29,16 +29,16 @@ def select_iso(path):
     images = [p for p in (ROOT / "game-files").iterdir()
               if p.is_file() and p.suffix.lower() == ".iso"]
     if len(images) != 1:
-        raise ValueError("Se necesita una ISO en game-files o una ruta con --iso.")
+        raise ValueError("Provide a single ISO in game-files/ or pass --iso.")
     return images[0]
 
 
 def verify_image(image, profile):
     # This profile uses sector offsets, so an ID or a matching title is insufficient.
     if image.stat().st_size != profile["iso_size"] or digest(image) != profile["iso_sha256"]:
-        raise ValueError(f"ISO incompatible con {profile['id']} v{profile['version']}. "
-                         "Se requiere un perfil para esa imagen exacta.")
-    print(f"Driver 76 · {profile['id']} v{profile['version']} · SHA-256 correcto", flush=True)
+        raise ValueError(f"ISO does not match {profile['id']} v{profile['version']}. "
+                         "A profile for that exact disc image is required.")
+    print(f"Driver 76 · {profile['id']} v{profile['version']} · SHA-256 OK", flush=True)
 
 
 def copy_extent(stream, target, info):
@@ -57,12 +57,12 @@ def copy_extent(stream, target, info):
             while remaining:
                 data = stream.read(min(BLOCK, remaining))
                 if not data:
-                    raise ValueError(f"ISO truncada al leer {target.name}")
+                    raise ValueError(f"Truncated ISO while reading {target.name}")
                 sha.update(data)
                 out.write(data)
                 remaining -= len(data)
         if sha.hexdigest() != info["sha256"]:
-            raise ValueError(f"Contenido incorrecto en {target.name}")
+            raise ValueError(f"Checksum mismatch for {target.name}")
         partial.replace(target)
     finally:
         partial.unlink(missing_ok=True)
@@ -77,9 +77,9 @@ def prepare(image, dest=DISC, profile=PROFILE):
         for name, info in profile["files"].items():
             path = (dest / name).resolve()
             if not path.is_relative_to(dest) or path == image.resolve():
-                raise ValueError(f"Ruta de disco incorrecta: {name}")
+                raise ValueError(f"Invalid disc destination path: {name}")
             copied += copy_extent(stream, path, info)
-    print(f"{len(profile['files'])} archivos verificados, {copied} extraídos.", flush=True)
+    print(f"{len(profile['files'])} files verified, {copied} extracted.", flush=True)
 
 
 def archive_index(path):
@@ -88,18 +88,18 @@ def archive_index(path):
     with path.open("rb") as stream:
         header = stream.read(16)
         if len(header) != 16:
-            raise ValueError("Cabecera ALL.PSP incompleta.")
+            raise ValueError("Incomplete ALL.PSP header.")
         count, *copies = struct.unpack("<4I", header)
         if copies != [count] * 3 or not 0 < count <= min(65536, end // 16 - 1):
-            raise ValueError("Recuento de recursos incorrecto.")
+            raise ValueError("Invalid ALL.PSP asset count.")
         records = list(struct.iter_unpack("<4I", stream.read(count * 16)))
         if len(records) != count or any(a[0] >= b[0] for a, b in zip(records, records[1:])):
-            raise ValueError("Identificadores de recursos repetidos o desordenados.")
+            raise ValueError("Duplicate or unsorted ALL.PSP asset IDs.")
         previous_end = stream.tell()
         for key, offset, size, size_copy in sorted(records, key=lambda x: x[1]):
             if (offset % 2048 or offset < previous_end or size == 0
                     or size != size_copy or offset + size > end):
-                raise ValueError(f"Bloque de recursos incorrecto: {key:08X}")
+                raise ValueError(f"Invalid ALL.PSP asset extent: {key:08X}")
             stream.seek(offset)
             magic = stream.read(min(size, 4))
             yield (f"{key:08X}", offset, size, magic.hex())
@@ -117,13 +117,13 @@ def prepare_movies(archive, rows, folder):
             header = stream.read(2048)
             if (size < 2048 or len(header) != 2048 or header[:8] != b"PSMF0014"
                     or struct.unpack_from(">II", header, 8) != (2048, size - 2048)):
-                raise ValueError(f"Cabecera de vídeo incorrecta: {key}")
+                raise ValueError(f"Invalid movie header: {key}")
             sha = hashlib.sha256(header)
             remaining = size - 2048
             while remaining:
                 data = stream.read(min(BLOCK, remaining))
                 if not data:
-                    raise ValueError(f"Vídeo truncado: {key}")
+                    raise ValueError(f"Truncated movie data: {key}")
                 sha.update(data)
                 remaining -= len(data)
             info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
@@ -145,13 +145,13 @@ def prepare_audio(archive, rows, folder):
                     or header[8:12] != b"WAVE" or header[12:16] != b"fmt "
                     or struct.unpack_from("<I", header, 4)[0] + 8 != size
                     or struct.unpack_from("<H", header, 20)[0] != 0x0270):
-                raise ValueError(f"Cabecera de audio incorrecta: {key}")
+                raise ValueError(f"Invalid audio header: {key}")
             sha = hashlib.sha256(header)
             remaining = size - len(header)
             while remaining:
                 data = stream.read(min(BLOCK, remaining))
                 if not data:
-                    raise ValueError(f"Audio truncado: {key}")
+                    raise ValueError(f"Truncated audio data: {key}")
                 sha.update(data)
                 remaining -= len(data)
             info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
@@ -169,4 +169,4 @@ def index_disc():
         writer = csv.writer(out)
         writer.writerow(["id", "offset", "size", "header_hex"])
         writer.writerows(rows)
-    print(f"ALL.PSP · {len(rows)} recursos sin solapamientos · {movies} vídeos · {audio} pistas ATRAC3 · build/archive.csv")
+    print(f"ALL.PSP · {len(rows)} non-overlapping assets · {movies} movies · {audio} ATRAC3 tracks · build/archive.csv")
