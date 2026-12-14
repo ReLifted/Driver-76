@@ -7,7 +7,66 @@ runtime.register_hle("ThreadManForUser", 0x840E8133u, // sceKernelWaitThreadEndC
             rt.invoke_import("ThreadManForUser", 0x278C0DF5u, ctx);
     });
 
-// The guest uses the older UMD and RTC entry points during initialization.
+// The guest uses the older UMD, RTC, display, GE and semaphore query entry
+// points during initialization and mode transitions.
+runtime.register_hle("ThreadManForUser", 0xBC6FEBC5u, // sceKernelReferSemaStatus
+    [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        const auto uid = static_cast<std::int32_t>(ctx.gpr[4]);
+        const auto info = ctx.gpr[5];
+        const auto it = semaphore_table.semaphores.find(uid);
+        if (it == semaphore_table.semaphores.end()) {
+            ctx.set_gpr(2, 0x80020199u);
+            return;
+        }
+        auto &mem = rt.memory();
+        if (!mem.contains(info, 56u)) {
+            ctx.set_gpr(2, 0x800200D3u);
+            return;
+        }
+        mem.zero(info, 56u);
+        mem.store32(info, 56u);
+        const auto len = std::min<std::size_t>(it->second.name.size(), 31u);
+        for (std::size_t i = 0u; i < len; ++i)
+            mem.store8(info + 4u + static_cast<std::uint32_t>(i),
+                       static_cast<std::uint8_t>(it->second.name[i]));
+        mem.store32(info + 44u, static_cast<std::uint32_t>(it->second.count));
+        mem.store32(info + 48u, static_cast<std::uint32_t>(it->second.maximum));
+        mem.store32(info + 52u, static_cast<std::uint32_t>(it->second.waiters.size()));
+        set_success(ctx);
+    });
+
+runtime.register_hle("sceGe_user", 0xB448EC0Du, // sceGeBreak
+    [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+        const auto mode = ctx.gpr[4];
+        if (mode > 1u) {
+            ctx.set_gpr(2, 0x800001FEu);
+            return;
+        }
+        if (ge_async_running())
+            (void)ge_async_wait_idle(rt);
+        std::uint32_t broken = 0u;
+        if (!ge_list_table.queue.empty()) {
+            broken = ge_list_table.queue.front();
+            if (mode == 1u) {
+                for (std::uint32_t id : ge_list_table.queue) {
+                    if (auto found = ge_list_table.lists.find(id); found != ge_list_table.lists.end())
+                        found->second.state = GeListState::None;
+                }
+                ge_list_table.queue.clear();
+            } else {
+                if (auto found = ge_list_table.lists.find(broken); found != ge_list_table.lists.end())
+                    found->second.state = GeListState::None;
+                ge_list_table.queue.erase(ge_list_table.queue.begin());
+            }
+        }
+        ctx.set_gpr(2, mode == 1u ? 0u : broken);
+    });
+
+runtime.register_hle("sceDisplay", 0x7ED59BC4u, // sceDisplaySetHoldMode
+    [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {
+        set_success(ctx);
+    });
+
 runtime.register_hle("sceUmdUser", 0x340B7686u, // sceUmdGetDiscInfo
     [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
         const auto info = ctx.gpr[4];
