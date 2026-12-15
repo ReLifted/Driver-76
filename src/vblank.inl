@@ -3,6 +3,14 @@
 // sub-interrupt (#0) and skips sceDisplayWaitVblankStart when the flip ran.
 bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
     { const HostSlowSection slow("audio_output_advance"); vcs::audio_output_advance(virtual_time_us); }
+    if (vcs::d76_wait_while_unfocused()) {
+        vcs::audio_output_advance(virtual_time_us);
+        if (display_window_close_requested()) {
+            ctx.set_gpr(2, 0u);
+            rt.stop("Display window closed by the user");
+            return false;
+        }
+    }
     report_vblank_timing();
     const FramebufferDescription displayed{
         display_state.frame_buffer,
@@ -16,6 +24,7 @@ bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ct
     ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
     project2dfx_render_frame(
         rt.memory(), ctx.gpr[28], display_vblank_index, display_state.frame_buffer);
+    fps_overlay_render_frame(display_state.frame_buffer);
     display_window_set_aspect_lock(
         !movie_output_buffers.empty() &&
         movie_output_buffers.count(normalize_ram_address(display_state.frame_buffer)) != 0u);

@@ -43,9 +43,6 @@ static void d76_patch_sim_controls_if_present(std::uint8_t *buffer, std::size_t 
             "ACTION\tCharacter_Look_LeftRight\r\n\tAXIS\r\n\tBUTTON_SQUARE\r\n\tBUTTON_CIRCLE\r\nEND",
             "ACTION\tCharacter_Look_LeftRight\r\n\tAXIS\r\n\t-STICK_RIGHT_HORZ\r\n\t+STICK_RIGHT_HORZ\r\nEND") &&
         replace_once(
-            "ACTION\tCharacter_Look_UpDown\r\n\tAXIS\r\n\tBUTTON_DPAD_UP\r\n\tBUTTON_DPAD_DOWN\r\nEND",
-            "ACTION\tCharacter_Look_UpDown\r\n\tAXIS\r\n\t+STICK_RIGHT_VERT\r\n\t-STICK_RIGHT_VERT\r\nEND") &&
-        replace_once(
             "ACTION\tCharacter_Reload\r\n\tBUTTON\r\n\tBUTTON_CROSS\r\nEND",
             "ACTION\tCharacter_Reload\r\n\tBUTTON\r\n\tBUTTON_SQUARE\r\nEND");
 
