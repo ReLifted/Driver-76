@@ -118,6 +118,13 @@ foreach ($pat in $dataCopyPatterns) {
         Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $dataDir $file.Name) -Force
     }
 }
+# Disable GTA VCS CloudWorks volumetric cloud injection by default for Driver '76.
+$stagedProperShaders = Join-Path $dataDir 'ProperShaders.ini'
+if (Test-Path -LiteralPath $stagedProperShaders) {
+    $psText = Get-Content -LiteralPath $stagedProperShaders -Raw
+    $psText = $psText -replace '(?m)^Enabled=true\b', 'Enabled=false'
+    [System.IO.File]::WriteAllText($stagedProperShaders, $psText, [System.Text.UTF8Encoding]::new($false))
+}
 
 # 3. Bundle MSVC x64 CRT redistributable DLLs inside data\ so driver76.exe runs on clean Windows PCs.
 $crtDir = Find-MsvcCrtRedistDir

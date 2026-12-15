@@ -110,6 +110,18 @@ function(driver76_profile)
                    "vcs::audio_output_advance(virtual_time_us);\n            vcs::audio_output_submit(pcm, state.sample_count, channels == 2u, left, right," host "${host}")
     string(REPLACE "vcs::audio_output_submit(pcm, state.sample_count, true,"
                    "vcs::audio_output_advance(virtual_time_us);\n                vcs::audio_output_submit(pcm, state.sample_count, true," host "${host}")
+    # Keep audio channels sample-contiguous across small virtual_time_us catch-up
+    # leaps (up to 40 ms, inside the host mixer's 46.4 ms safety window) instead of
+    # punching silence gaps and timeline resync clicks whenever a heavy frame misses
+    # 60 Hz VSync. Only re-anchor when the channel genuinely stopped/drained >40 ms.
+    set(aqb_anchor "    if (!channel.queue_active || start < virtual_time_us) {")
+    string(FIND "${host}" "${aqb_anchor}" aqb_pos)
+    if(aqb_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find audio_queue_buffer re-anchor check in PSPRecomp host")
+    endif()
+    string(REPLACE "${aqb_anchor}"
+        "    constexpr std::uint64_t kMaxSeamlessSlipUs = 40000u;\n    if (!channel.queue_active || start + kMaxSeamlessSlipUs < virtual_time_us) {"
+        host "${host}")
     set(present_start "const FramebufferDescription displayed{")
     set(present_end "const std::uint64_t period = virtual_vblank_period_us();\n        const std::uint32_t delay")
     string(FIND "${host}" "${present_start}" pfirst)
@@ -201,6 +213,9 @@ function(driver76_profile)
             "    window_class.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));\n    window_class.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));\n${icon_anchor}"
             window_src "${window_src}")
     endif()
+    # Avoid UTF-8 em-dash mojibake in the Win32 title bar when compiled without /utf-8.
+    string(REPLACE "L\" — \"" "L\" - \"" window_src "${window_src}")
+    string(REPLACE "L\" — stopped" "L\" - stopped" window_src "${window_src}")
     set(adapted_window "${CMAKE_BINARY_DIR}/driver76_display_window.cpp")
     file(CONFIGURE OUTPUT "${adapted_window}" CONTENT "${window_src}" @ONLY)
     if(NOT orig_window IN_LIST sources)

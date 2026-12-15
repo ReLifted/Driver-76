@@ -241,16 +241,20 @@ function(driver76_apply_ge_fixes sources_var)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_audio}")
         file(READ "${orig_audio}" audio_src)
         set(as_anchor "    std::uint64_t guest_anchor_us{};\n    bool timeline_anchored{};")
+        set(safety_anchor "constexpr std::uint64_t kMixSafetyFrames = 1024u;")
         set(sub_adv1 "    advance_locked(state, guest_time_us);\n\n    ChannelStream &stream = state.channels[channel];")
         set(sub_adv2 "    stream.last_guest_time_us = guest_time_us;\n    // A submission can make enough older samples complete to fill another\n    // device block, so try once more after mixing it.\n    advance_locked(state, guest_time_us);")
         set(adv_fn "void audio_output_advance(std::uint64_t guest_time_us) {\n    if (!audio_output_enabled()) return;\n    AudioState &state = audio_state();\n    std::lock_guard<std::mutex> guard(state.mutex);\n    if (!state.opened) return;\n    advance_locked(state, guest_time_us);")
         set(shut_anchor "    state.timeline_anchored = false;")
-        foreach(needle IN ITEMS "${as_anchor}" "${sub_adv1}" "${sub_adv2}" "${adv_fn}" "${shut_anchor}")
+        foreach(needle IN ITEMS "${as_anchor}" "${safety_anchor}" "${sub_adv1}" "${sub_adv2}" "${adv_fn}" "${shut_anchor}")
             string(FIND "${audio_src}" "${needle}" pos)
             if(pos EQUAL -1)
                 message(FATAL_ERROR "Cannot find audio_output.cpp anchor: ${needle}")
             endif()
         endforeach()
+        string(REPLACE "${safety_anchor}"
+            "constexpr std::uint64_t kMixSafetyFrames = 2048u;"
+            audio_src "${audio_src}")
         string(REPLACE "${as_anchor}"
             "${as_anchor}\n    std::uint64_t last_advance_guest_us{};\n    bool has_advance{};"
             audio_src "${audio_src}")
