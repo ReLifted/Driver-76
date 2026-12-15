@@ -3,6 +3,7 @@
 // sub-interrupt (#0) and skips sceDisplayWaitVblankStart when the flip ran.
 bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
     { const HostSlowSection slow("audio_output_advance"); vcs::audio_output_advance(virtual_time_us); }
+    report_vblank_timing();
     const FramebufferDescription displayed{
         display_state.frame_buffer,
         display_state.width,

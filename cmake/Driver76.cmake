@@ -104,7 +104,9 @@ function(driver76_profile)
     # their exact return value and wake time, then fire VBlank on the active thread.
     string(REPLACE "    ${synth_call}\n" "" host "${host}")
     string(REPLACE "${delay_end}" "    if (!activate_next_thread(ctx, \"delay\")) {\n        runtime.stop(\"PSP scheduler deadlock while delaying thread\");\n        return false;\n    }\n    (void)fire_synthetic_vblank(runtime, ctx, true);\n    return true;" host "${host}")
-    string(REPLACE "${synth_inc}" "${synth_inc}\n    if (!present_vblank_frame(rt, ctx)) return true;" host "${host}")
+    # As in the explicit wait path, finish outstanding GE work before reading
+    # its counters or submitting the frame when the optional worker is active.
+    string(REPLACE "${synth_inc}" "if (!ge_async_wait_idle(rt)) return true;\n    ${synth_inc}\n    if (!present_vblank_frame(rt, ctx)) return true;" host "${host}")
     # Keep the audio mixer's virtual clock current before submitting future-scheduled buffers.
     string(REPLACE "vcs::audio_output_submit(pcm, state.sample_count, channels == 2u, left, right,"
                    "vcs::audio_output_advance(virtual_time_us);\n            vcs::audio_output_submit(pcm, state.sample_count, channels == 2u, left, right," host "${host}")
@@ -122,13 +124,19 @@ function(driver76_profile)
     string(REPLACE "${aqb_anchor}"
         "    constexpr std::uint64_t kMaxSeamlessSlipUs = 40000u;\n    if (!channel.queue_active || start + kMaxSeamlessSlipUs < virtual_time_us) {"
         host "${host}")
-    set(present_start "const FramebufferDescription displayed{")
+    # Driver's city frames usually arrive via sub-interrupt #0. Account for
+    # them in the same timing counters as explicit waits, once per VBlank.
+    set(present_start "{ const HostSlowSection slow(\"audio_output_advance\"); vcs::audio_output_advance(virtual_time_us); }")
+    string(FIND "${host}" "report_realtime_speed_if_requested();" diag_first)
+    string(FIND "${host}" "const FramebufferDescription displayed{" diag_end)
     set(present_end "const std::uint64_t period = virtual_vblank_period_us();\n        const std::uint32_t delay")
     string(FIND "${host}" "${present_start}" pfirst)
     string(FIND "${host}" "${present_end}" plast)
-    if(pfirst EQUAL -1 OR plast LESS_EQUAL pfirst)
+    if(pfirst EQUAL -1 OR diag_first LESS_EQUAL pfirst OR diag_end LESS_EQUAL diag_first OR plast LESS_EQUAL diag_end)
         message(FATAL_ERROR "Cannot find VBlank presentation block in PSPRecomp host")
     endif()
+    math(EXPR diag_len "${diag_end} - ${diag_first}")
+    string(SUBSTRING "${host}" ${diag_first} ${diag_len} vblank_diagnostics)
     string(SUBSTRING "${host}" 0 ${pfirst} pbefore)
     string(SUBSTRING "${host}" ${plast} -1 pafter)
     set(host "${pbefore}if (!present_vblank_frame(rt, ctx)) return;\n        ${pafter}")
@@ -138,7 +146,7 @@ function(driver76_profile)
         message(FATAL_ERROR "Cannot find execute_ge_list in PSPRecomp host")
     endif()
     file(READ "${src}/vblank.inl" vblank_present)
-    string(REPLACE "${present_anchor}" "${vblank_present}\n${present_anchor}" host "${host}")
+    string(REPLACE "${present_anchor}" "void report_vblank_timing() {\n    ${vblank_diagnostics}}\n\n${vblank_present}\n${present_anchor}" host "${host}")
     # Include texture matrix commands 0x40..0x41 in transform updates (upstream stops at 0x3F).
     string(REPLACE "if (command >= 0x2Au && command <= 0x3Fu)\n            update_ge_transform_state(ge_state.transform, command, data);"
                    "if (command >= 0x2Au && command <= 0x41u)\n            update_ge_transform_state(ge_state.transform, command, data);" host "${host}")
@@ -150,6 +158,18 @@ function(driver76_profile)
     # Optional single-vblank diagnostic trigger (zero overhead unless DRIVER76_DUMP_VB1 is set).
     string(REPLACE "static const bool collect_ge_render_stats =\n                std::getenv(\"PSPRECOMP_GE_RENDER_TRACE\") != nullptr ||\n                std::getenv(\"PSPRECOMP_GE_RENDER_DIAG\") != nullptr;"
                    "static const std::uint64_t d76_dump_vb1 = parse_environment_u64(\"DRIVER76_DUMP_VB1\", 0u);\n            const bool d76_dump_now = d76_dump_vb1 != 0u && display_vblank_index == d76_dump_vb1;\n            static const bool collect_ge_render_stats_env =\n                std::getenv(\"PSPRECOMP_GE_RENDER_TRACE\") != nullptr ||\n                std::getenv(\"PSPRECOMP_GE_RENDER_DIAG\") != nullptr;\n            const bool collect_ge_render_stats = collect_ge_render_stats_env || d76_dump_now;" host "${host}")
+    # Replace per-command GE flag switches in execute_ge_list with a 256-byte LUT.
+    set(ge_flags_anchor "        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        if (op != previous_command && ge_command_affects_gpu_draw_descriptor(command))\n            ++ge_draw_state_revision;\n        if (op != previous_command && ge_command_affects_lighting(command))\n            ++ge_lighting_state_revision;\n        // Camera matrices are streaming DATA registers: even an identical 24-bit\n        // payload advances the cursor and can update a different matrix element.\n        // View/projection cursor/data therefore always advance the camera\n        // generation; viewport/offset registers do so only when their value changes.\n        if (command >= 0x3Cu && command <= 0x3Fu)\n            ++ge_camera_state_revision;\n        else if (((command >= 0x42u && command <= 0x47u) ||\n                  command == 0x4Cu || command == 0x4Du) && op != previous_command)\n            ++ge_camera_state_revision;\n        // Only matrix/morph commands 0x2A..0x3F are consumed here. Avoid a\n        // function call + switch for the much larger population of unrelated\n        // GE state commands on every display-list word.\n        if (command >= 0x2Au && command <= 0x41u)\n            update_ge_transform_state(ge_state.transform, command, data);")
+    string(FIND "${host}" "${ge_flags_anchor}" gf_pos)
+    if(gf_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find GE command flag update block in vcs_profile.cpp")
+    endif()
+    string(REPLACE "${ge_flags_anchor}"
+        "        static constexpr std::array<std::uint8_t, 256> kD76GeCmdFlags = []() constexpr {\n            std::array<std::uint8_t, 256> t{};\n            for (std::uint32_t c = 0u; c < 256u; ++c) {\n                std::uint8_t f = 0u;\n                if (ge_command_affects_gpu_draw_descriptor(c)) f |= 1u;\n                if (c == 0x17u || (c >= 0x18u && c <= 0x1Bu) || c == 0x53u || (c >= 0x54u && c <= 0x58u) || (c >= 0x5Bu && c <= 0x5Du) || (c >= 0x5Fu && c <= 0x9Au)) f |= 2u;\n                if (c >= 0x3Cu && c <= 0x3Fu) f |= 4u;\n                else if ((c >= 0x42u && c <= 0x47u) || c == 0x4Cu || c == 0x4Du) f |= 8u;\n                if (c >= 0x2Au && c <= 0x41u) f |= 16u;\n                t[c] = f;\n            }\n            return t;\n        }();\n        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        const std::uint8_t cmd_flags = kD76GeCmdFlags[command];\n        if (cmd_flags != 0u) {\n            if (op != previous_command) {\n                if (cmd_flags & 1u) ++ge_draw_state_revision;\n                if (cmd_flags & 2u) ++ge_lighting_state_revision;\n                if (cmd_flags & 8u) ++ge_camera_state_revision;\n            }\n            if (cmd_flags & 4u) ++ge_camera_state_revision;\n            if (cmd_flags & 16u) update_ge_transform_state(ge_state.transform, command, data);\n        }"
+        host "${host}")
+
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76Strips.cmake")
+    driver76_batch_commands(host)
     set(adapted "${CMAKE_BINARY_DIR}/driver76_profile.cpp")
     file(CONFIGURE OUTPUT "${adapted}" CONTENT "${host}" @ONLY)
     get_target_property(sources PSPNative SOURCES)
@@ -231,9 +251,119 @@ function(driver76_profile)
             list(APPEND sources "${runtime_rc}")
         endif()
     endif()
+    # Log runtime stop reasons and C++ exceptions into PSPNative.log so crashes
+    # launched from the GUI (without a console) leave an actionable trace.
+    set(orig_main "${CMAKE_SOURCE_DIR}/host/main.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_main}")
+    file(READ "${orig_main}" main_src)
+    set(stop_anchor "        std::cout << \"Runtime stopped: \" << runtime.stop_reason() << \"\\n\";")
+    set(exc_anchor "        std::cerr << \"PSPNative error: \" << e.what() << \"\\n\";")
+    string(FIND "${main_src}" "${stop_anchor}" mpos1)
+    string(FIND "${main_src}" "${exc_anchor}" mpos2)
+    if(mpos1 EQUAL -1 OR mpos2 EQUAL -1)
+        message(FATAL_ERROR "Cannot find stop/exception anchors in host/main.cpp")
+    endif()
+    string(REPLACE "${stop_anchor}"
+        "${stop_anchor}\n        if (!runtime.stop_reason().empty()) {\n            const auto &c = runtime.cpu();\n            char regs[160]{};\n            std::snprintf(regs, sizeof(regs), \" uid=%d dispatch=0x%08x pc=0x%08x ra=0x%08x sp=0x%08x\",\n                          psprecomp::runtime_thread_uid(), psprecomp::runtime_dispatch_pc(), c.pc, c.gpr[31], c.gpr[29]);\n            vcs::runtime_log_error(\"runtime stop\", runtime.stop_reason() + regs);\n        }"
+        main_src "${main_src}")
+    string(REPLACE "${exc_anchor}"
+        "${exc_anchor}\n        vcs::runtime_log_error(\"exception\", e.what());"
+        main_src "${main_src}")
+    set(adapted_main "${CMAKE_BINARY_DIR}/driver76_main.cpp")
+    file(CONFIGURE OUTPUT "${adapted_main}" CONTENT "${main_src}" @ONLY)
+    if(NOT orig_main IN_LIST sources)
+        message(FATAL_ERROR "Cannot find main.cpp in PSPNative")
+    endif()
+    list(REMOVE_ITEM sources "${orig_main}")
+    list(APPEND sources "${adapted_main}")
+
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76GeFixes.cmake")
     driver76_apply_ge_fixes(sources)
     set_property(TARGET PSPNative PROPERTY SOURCES "${sources}")
+
+    # Keep generated units compact (/O1 /Oi /Ob0) so MSVC's register allocator
+    # and L1 I-cache stay healthy, while flattening AotFastView's load/store
+    # helpers (zero nested calls to ram_offset_of_fast/read_le*/write_le* and
+    # intrinsic /Oi memcpy) and enabling production fast-path flags.
+    set(orig_gm_hdr "${CMAKE_SOURCE_DIR}/include/psprecomp/guest_memory.hpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_gm_hdr}")
+    file(READ "${orig_gm_hdr}" gm_hdr)
+    set(gm_anchor "        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n            if (offset <= ram_limit8_) return ram_data_[offset];\n            return owner_->aot_load8_slow(address);\n        }\n        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n            if (offset <= ram_limit16_) return GuestMemory::read_le16(ram_data_ + offset);\n            return owner_->aot_load16_slow(address);\n        }\n        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n            if (offset <= ram_limit32_) return GuestMemory::read_le32(ram_data_ + offset);\n            return owner_->aot_load32_slow(address);\n        }\n        PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)\n            if (offset <= ram_limit8_) {\n#else\n            if (!write_watch_enabled_ && offset <= ram_limit8_) {\n#endif\n                ram_data_[offset] = value;\n                return;\n            }\n            owner_->aot_store8_slow(address, value);\n        }\n        PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)\n            if (offset <= ram_limit16_) {\n#else\n            if (!write_watch_enabled_ && offset <= ram_limit16_) {\n#endif\n                GuestMemory::write_le16(ram_data_ + offset, value);\n                return;\n            }\n            owner_->aot_store16_slow(address, value);\n        }\n        PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {\n            const std::uint32_t offset = ram_offset_of_fast(address);\n#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)\n            if (offset <= ram_limit32_) {\n#else\n            if (!write_watch_enabled_ && offset <= ram_limit32_) {\n#endif\n                GuestMemory::write_le32(ram_data_ + offset, value);\n                return;\n            }\n            owner_->aot_store32_slow(address, value);\n        }")
+    string(FIND "${gm_hdr}" "${gm_anchor}" gm_pos)
+    if(gm_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find AotFastView anchor in guest_memory.hpp")
+    endif()
+    string(REPLACE "${gm_anchor}" [=[        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint8_t aot_load8(std::uint32_t address) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+            if (offset <= ram_limit8_) return ram_data_[offset];
+            return owner_->aot_load8_slow(address);
+        }
+        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint16_t aot_load16(std::uint32_t address) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+            if (offset <= ram_limit16_) {
+                std::uint16_t v;
+                std::memcpy(&v, ram_data_ + offset, 2u);
+                return v;
+            }
+            return owner_->aot_load16_slow(address);
+        }
+        [[nodiscard]] PSPRECOMP_MEMORY_FAST_PATH std::uint32_t aot_load32(std::uint32_t address) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+            if (offset <= ram_limit32_) {
+                std::uint32_t v;
+                std::memcpy(&v, ram_data_ + offset, 4u);
+                return v;
+            }
+            return owner_->aot_load32_slow(address);
+        }
+        PSPRECOMP_MEMORY_FAST_PATH void aot_store8(std::uint32_t address, std::uint8_t value) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+            if (offset <= ram_limit8_) {
+#else
+            if (!write_watch_enabled_ && offset <= ram_limit8_) {
+#endif
+                ram_data_[offset] = value;
+                return;
+            }
+            owner_->aot_store8_slow(address, value);
+        }
+        PSPRECOMP_MEMORY_FAST_PATH void aot_store16(std::uint32_t address, std::uint16_t value) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+            if (offset <= ram_limit16_) {
+#else
+            if (!write_watch_enabled_ && offset <= ram_limit16_) {
+#endif
+                std::memcpy(ram_data_ + offset, &value, 2u);
+                return;
+            }
+            owner_->aot_store16_slow(address, value);
+        }
+        PSPRECOMP_MEMORY_FAST_PATH void aot_store32(std::uint32_t address, std::uint32_t value) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+            if (offset <= ram_limit32_) {
+#else
+            if (!write_watch_enabled_ && offset <= ram_limit32_) {
+#endif
+                std::memcpy(ram_data_ + offset, &value, 4u);
+                return;
+            }
+            owner_->aot_store32_slow(address, value);
+        }]=] gm_hdr "${gm_hdr}")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_inc/psprecomp")
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/guest_memory.hpp" CONTENT "${gm_hdr}" @ONLY)
+    target_include_directories(PSPNative BEFORE PRIVATE "${CMAKE_BINARY_DIR}/d76_inc")
+    if(MSVC)
+        set(d76_gen_units "${sources}")
+        list(FILTER d76_gen_units INCLUDE REGEX "generated_unit_[0-9]+\\.cpp$")
+        if(d76_gen_units)
+            set_source_files_properties(${d76_gen_units} TARGET_DIRECTORY PSPNative PROPERTIES
+                COMPILE_OPTIONS "/O${PSPRECOMP_GENERATED_OPT_LEVEL};/Oi;/Ob0;/bigobj;/GL-"
+                COMPILE_DEFINITIONS "PSPRECOMP_AOT_PRODUCTION_FASTPATHS=1;PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH=1")
+        endif()
+    endif()
 endfunction()
 
 cmake_language(DEFER CALL driver76_profile)

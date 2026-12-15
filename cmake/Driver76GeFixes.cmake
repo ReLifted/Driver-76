@@ -23,6 +23,7 @@ function(driver76_apply_ge_fixes sources_var)
     set(orig_ge "${host_dir}/ge_renderer.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ge}")
     file(READ "${orig_ge}" ge_src)
+    driver76_batch_renderer(ge_src)
 
     set(eff_anchor "    draw.color_write_mask =\n        (draw.clear_color ? 0x00000000u : 0x00FFFFFFu) |\n        (draw.clear_alpha ? 0x00000000u : 0xFF000000u);")
     string(FIND "${ge_src}" "${eff_anchor}" pos)
