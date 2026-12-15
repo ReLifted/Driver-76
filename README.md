@@ -76,34 +76,34 @@ All packaging scripts write verified artifacts and `.sha256` checksums into `bui
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
   ```
 
-## PC Controls (Keyboard, Mouse, and Gamepad)
+## PC Controls (Customizable Keyboard, Mouse, and Gamepad)
 
-### Keyboard & Mouse
-- `W`: **Accelerate** in vehicle (double-tap for Nitro) / move forward on foot
-- `S`: **Brake / Reverse** in vehicle / move backward on foot (hold `Left Shift` or `Left Alt` on foot to walk backward without rotating the camera)
-- `A` / `D`: **Steer left / right** and move laterally
-- `Space`: **Handbrake** (`Circle`)
-- `F` or `E`: **Enter / exit vehicle** (`Triangle`)
+All 16 keyboard/mouse actions can be customized directly from the launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`).
+
+### Keyboard & Mouse (Default Layout)
+- `W` / `S` / `A` / `D`: **Accelerate (2x: Nitro)** / **Brake & Reverse** / **Steer & Move**
+- **Mouse**: **On-foot camera look** (sensitivity and Y-axis inversion configurable in the launcher; note: *Driver '76* has no jump mechanic on PSP)
+- `Space`: **Handbrake** (`Circle`, separated from Horn and camera look)
+- `H`: **Horn** (dedicated horn action, independent of Handbrake)
+- `F`: **Enter / exit vehicle** (`Triangle`)
 - `Left Click`: **Fire weapon** (`R`)
 - `Right Click`: **Aim / lock-on** (`L`)
 - `Middle Click` or `C`: **Look behind**
 - `V`: **Thrill Cam / slow motion**
-- `H`: **Horn**
 - `Q` / `X` or `Mouse Wheel`: **Switch target, weapon, or track**
 - `R`: **Reload** / Load or Create Profile on the title screen (`Square`)
-- `Arrow Keys`: **Navigate menus** (D-Pad)
-- `Enter`: **Confirm / Select** in menus (`Cross`)
-- `Backspace`: **Back / Cancel** in menus (`Circle`)
-- `Esc`: **Pause / skip cutscenes** (`Start`)
+- `Arrow Keys` / `Enter` / `Backspace` / `Esc`: **Navigate menus** / **Confirm** / **Back** / **Pause & skip**
 - `M` or `Tab`: **Map** (`Select`)
 
 ### Gamepad — Native PSP Controls (Default, Xbox / PlayStation / Generic via SDL3 & XInput)
 - **Left Stick**: PSP Analog Nub (steer and move)
+- **Right Stick**: Smooth on-foot camera look
 - **D-Pad**: PSP D-Pad (menus, look behind, Thrill Cam, target/weapon switching)
 - **`A` / `Cross (×)`**: PSP **Cross** — Accelerate (double-tap for Nitro) / Confirm in menus
 - **`X` / `Square (□)`**: PSP **Square** — Brake & Reverse / Reload / Profile menu
 - **`B` / `Circle (○)`**: PSP **Circle** — Handbrake / Back & Cancel
 - **`Y` / `Triangle (△)`**: PSP **Triangle** — Enter / exit vehicle
+- **`L3` (Left Stick Click) or `A+B`**: **Horn**
 - **`LB` / `L1` or `LT` / `L2`**: PSP **L Trigger** — Aim & lock-on / Look left
 - **`RB` / `R1` or `RT` / `R2`**: PSP **R Trigger** — Fire weapon / Look right
 - **`Start` / `Options`** & **`Back` / `Select` / `Share`**: Pause (`Start`) & Map (`Select`)

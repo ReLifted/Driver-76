@@ -85,6 +85,10 @@ int main() {
     s.mouse_sensitivity = 18;
     s.invert_camera_y = true;
     s.modern_gamepad_triggers = true;
+    s.key_bindings[d76::KeyAction::Handbrake] = VK_LSHIFT;
+    s.key_bindings[d76::KeyAction::Horn] = 'G';
+    s.key_bindings[d76::KeyAction::EnterExit] = 'E';
+    s.key_bindings[d76::KeyAction::Fire] = VK_XBUTTON1;
     assert(d76::save_pspnative_ini(ini, s));
 
     d76::LauncherSettings reloaded = d76::default_settings();
@@ -96,6 +100,20 @@ int main() {
     assert(reloaded.audio_volume == 75);
     assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
     assert(reloaded.modern_gamepad_triggers == true);
+    assert(reloaded.key_bindings[d76::KeyAction::Handbrake] == VK_LSHIFT);
+    assert(reloaded.key_bindings[d76::KeyAction::Horn] == 'G');
+    assert(reloaded.key_bindings[d76::KeyAction::EnterExit] == 'E');
+    assert(reloaded.key_bindings[d76::KeyAction::Fire] == VK_XBUTTON1);
+    assert(reloaded.key_bindings[d76::KeyAction::MoveForward] == 'W');
+
+    // Verify standalone runtime loader and key name round-trips.
+    d76::KeyBindings rt_kb = d76::default_key_bindings();
+    assert(d76::load_keyboard_section(ini, rt_kb));
+    assert(rt_kb == reloaded.key_bindings);
+    assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_SPACE)) == VK_SPACE);
+    assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_LBUTTON)) == VK_LBUTTON);
+    assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_F10)) == VK_F10);
+    assert(d76::ini_name_to_vk(d76::vk_to_ini_name(0xE2)) == 0xE2);
 
     std::ifstream check_in(ini);
     std::string raw((std::istreambuf_iterator<char>(check_in)), std::istreambuf_iterator<char>());

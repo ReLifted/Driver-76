@@ -61,11 +61,13 @@ enum ControlId : int {
     IDC_LABEL_VOLUME_VAL,
 
     // Tab 3: Controls
-    IDC_EDIT_CONTROLS_INFO = 500,
-    IDC_COMBO_GAMEPAD_MODE,
+    IDC_COMBO_GAMEPAD_MODE = 500,
     IDC_SLIDER_MOUSE_SENS,
     IDC_LABEL_MOUSE_VAL,
     IDC_CHK_INVERT_Y,
+    IDC_BTN_RESET_KEYS = 510,
+    IDC_LABEL_CONTROLS_TIP = 511,
+    IDC_BTN_KEY_BASE = 520,
 
     // Bottom bar
     IDC_BTN_SAVE = 600,
@@ -234,6 +236,7 @@ struct AppState {
     std::vector<std::wstring> gpus;
 
     int active_tab = 0;
+    int rebinding_idx = -1;
     std::vector<HWND> tab_controls[4];
     std::atomic<bool> busy{false};
     std::thread worker;
@@ -262,7 +265,69 @@ HWND add_ctrl(AppState &app, int tab, const wchar_t *cls, const wchar_t *text,
     return c;
 }
 
+constexpr wchar_t kDefaultControlsTip[] =
+    L"Mouse & Right Stick move on-foot camera (Driver '76 has no jump). Gamepad: L3 or A+B = Horn.";
+
+void refresh_keybind_buttons(AppState &app) {
+    for (int i = 0; i < static_cast<int>(d76::kKeyActionCount); ++i) {
+        const auto action = static_cast<d76::KeyAction>(i);
+        const std::wstring text = (app.rebinding_idx == i)
+            ? L"[ Press a key... ]"
+            : d76::vk_to_display_name(app.settings.key_bindings[action]);
+        SetDlgItemTextW(app.hwnd, IDC_BTN_KEY_BASE + i, text.c_str());
+    }
+}
+
+void cancel_rebind(AppState &app, const wchar_t *tip = kDefaultControlsTip) {
+    if (app.rebinding_idx < 0) return;
+    app.rebinding_idx = -1;
+    refresh_keybind_buttons(app);
+    if (tip) SetDlgItemTextW(app.hwnd, IDC_LABEL_CONTROLS_TIP, tip);
+}
+
+void finish_rebind(AppState &app, int vk) {
+    if (app.rebinding_idx < 0 || vk <= 0 || vk > 254) return;
+    const int idx = app.rebinding_idx;
+    const int prev_vk = app.settings.key_bindings.vk[static_cast<std::size_t>(idx)];
+    int swapped_idx = -1;
+    for (int j = 0; j < static_cast<int>(d76::kKeyActionCount); ++j) {
+        if (j != idx && app.settings.key_bindings.vk[static_cast<std::size_t>(j)] == vk) {
+            app.settings.key_bindings.vk[static_cast<std::size_t>(j)] = prev_vk;
+            swapped_idx = j;
+            break;
+        }
+    }
+    app.settings.key_bindings.vk[static_cast<std::size_t>(idx)] = vk;
+    app.rebinding_idx = -1;
+    refresh_keybind_buttons(app);
+
+    std::wstring label = d76::key_action_label(static_cast<d76::KeyAction>(idx));
+    if (!label.empty() && label.back() == L':') label.pop_back();
+    std::wstring msg = L"Bound " + label + L" to " + d76::vk_to_display_name(vk);
+    if (swapped_idx >= 0) {
+        std::wstring other = d76::key_action_label(static_cast<d76::KeyAction>(swapped_idx));
+        if (!other.empty() && other.back() == L':') other.pop_back();
+        msg += L" (swapped with " + other + L")";
+    }
+    msg += L".";
+    SetDlgItemTextW(app.hwnd, IDC_LABEL_CONTROLS_TIP, msg.c_str());
+}
+
+int resolve_vk_from_keymsg(WPARAM wParam, LPARAM lParam) {
+    const int vk = static_cast<int>(wParam);
+    const UINT scancode = static_cast<UINT>((lParam >> 16) & 0xFFu);
+    const bool extended = (lParam & (1LL << 24)) != 0;
+    if (vk == VK_SHIFT) {
+        const UINT mapped = MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX);
+        return mapped ? static_cast<int>(mapped) : VK_LSHIFT;
+    }
+    if (vk == VK_CONTROL) return extended ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU)    return extended ? VK_RMENU : VK_LMENU;
+    return vk;
+}
+
 void show_tab(AppState &app, int tab) {
+    if (tab != 3 && app.rebinding_idx >= 0) cancel_rebind(app);
     app.active_tab = tab;
     for (int t = 0; t < 4; ++t) {
         const int cmd = (t == tab) ? SW_SHOW : SW_HIDE;
@@ -353,6 +418,9 @@ void apply_settings_to_ui(AppState &app) {
     SetDlgItemTextW(app.hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(s.audio_volume) + L"%").c_str());
 
     // Controls
+    app.rebinding_idx = -1;
+    refresh_keybind_buttons(app);
+    SetDlgItemTextW(app.hwnd, IDC_LABEL_CONTROLS_TIP, kDefaultControlsTip);
     SendDlgItemMessageW(app.hwnd, IDC_COMBO_GAMEPAD_MODE, CB_SETCURSEL, s.modern_gamepad_triggers ? 1 : 0, 0);
     SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_SETPOS, TRUE, s.mouse_sensitivity);
     SetDlgItemTextW(app.hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(s.mouse_sensitivity).c_str());
@@ -651,37 +719,36 @@ void create_ui(AppState &app) {
              0, 34, 246, 620, 38);
 
     // ---- Tab 3: Controls ----
-    add_ctrl(app, 3, L"STATIC", L"Controls (Native PC Keyboard/Mouse & Native PSP Gamepad)", 0, 34, 122, 480, 20, 0, 0, app.font_bold);
-    const wchar_t *controls_text =
-        L"GAMEPAD — NATIVE PSP CONTROLS (Default, Xbox / PlayStation / SDL3 / XInput)\r\n"
-        L"  Left Stick / D-Pad  PSP Analog Nub / PSP D-Pad\r\n"
-        L"  A (Cross) / X (Sq)  Accelerate & Confirm (Cross) / Brake, Reverse & Reload (Square)\r\n"
-        L"  B (Circle) / Y (Tr) Handbrake & Cancel (Circle) / Enter & Exit Vehicle (Triangle)\r\n"
-        L"  LB or LT (L1 / L2)  PSP L Trigger (Aim / Lock-On / Look Left)\r\n"
-        L"  RB or RT (R1 / R2)  PSP R Trigger (Fire / Look Right)  [Optional: RT/LT Gas/Brake below]\r\n"
-        L"  Start / Back        Pause & Skip (Start) / Map (Select)\r\n\r\n"
-        L"KEYBOARD & MOUSE (Native PC Layout)\r\n"
-        L"  W / S / A / D       Accelerate (2x: Nitro) / Brake & Reverse / Steer & Move\r\n"
-        L"  Space / F or E      Handbrake (Circle) / Enter & Exit Vehicle (Triangle)\r\n"
-        L"  Left / Right Click  Fire (R) / Aim & Lock-On (L)     Middle or C : Look Behind\r\n"
-        L"  V / H / Q,X,Wheel   Thrill Cam / Horn / Switch Target, Weapon or Track\r\n"
-        L"  M or Tab / R        Map (Select) / Reload & Profile Menu (Square)\r\n"
-        L"  Arrows / Enter / Backspace / Esc   Menu Navigate / Confirm / Back / Pause";
-    add_ctrl(app, 3, L"EDIT", controls_text,
-             ES_MULTILINE | ES_READONLY | WS_BORDER | WS_VSCROLL,
-             34, 146, 628, 200, IDC_EDIT_CONTROLS_INFO, 0, app.font_mono);
+    add_ctrl(app, 3, L"STATIC", L"Keyboard & Mouse Controls (click any binding to change it)",
+             0, 34, 117, 460, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"Reset Keys", BS_PUSHBUTTON, 554, 113, 108, 24, IDC_BTN_RESET_KEYS);
 
-    add_ctrl(app, 3, L"STATIC", L"Gamepad Layout:", 0, 34, 360, 130, 22);
-    HWND cb_pad = add_ctrl(app, 3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 168, 356, 494, 120, IDC_COMBO_GAMEPAD_MODE);
+    for (int i = 0; i < static_cast<int>(d76::kKeyActionCount); ++i) {
+        const auto action = static_cast<d76::KeyAction>(i);
+        const int col = i / 8;
+        const int row = i % 8;
+        const int y = 142 + row * 24;
+        const int lx = col == 0 ? 34 : 356;
+        const int lw = col == 0 ? 174 : 176;
+        const int bx = col == 0 ? 212 : 536;
+        const int bw = col == 0 ? 124 : 126;
+        add_ctrl(app, 3, L"STATIC", d76::key_action_label(action), 0, lx, y + 3, lw, 18);
+        add_ctrl(app, 3, L"BUTTON", L"", BS_PUSHBUTTON, bx, y, bw, 22, IDC_BTN_KEY_BASE + i);
+    }
+
+    add_ctrl(app, 3, L"STATIC", kDefaultControlsTip, 0, 34, 338, 628, 18, IDC_LABEL_CONTROLS_TIP);
+
+    add_ctrl(app, 3, L"STATIC", L"Gamepad Layout:", 0, 34, 366, 130, 22);
+    HWND cb_pad = add_ctrl(app, 3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 168, 362, 494, 120, IDC_COMBO_GAMEPAD_MODE);
     SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Native PSP (Default — A/Cross Gas, X/Square Brake, L1/L2 = L, R1/R2 = R)"));
     SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Modern Triggers (RT/R2 Gas, LT/L2 Brake, L1/R1 = L/R)"));
 
-    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 398, 130, 22);
-    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 394, 220, 28, IDC_SLIDER_MOUSE_SENS);
+    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 402, 130, 22);
+    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 398, 220, 28, IDC_SLIDER_MOUSE_SENS);
     SendMessageW(sl_ms, TBM_SETRANGE, TRUE, MAKELPARAM(1, 30));
     SendMessageW(sl_ms, TBM_SETTICFREQ, 5, 0);
-    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 398, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
-    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 396, 160, 24, IDC_CHK_INVERT_Y);
+    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 402, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 400, 160, 24, IDC_CHK_INVERT_Y);
 
     // ---- Bottom Action Bar (always visible) ----
     add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 464, 125, 36, IDC_BTN_SAVE);
@@ -803,19 +870,44 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ShellExecuteW(hwnd, L"open", saves.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return 0;
         }
+        case IDC_BTN_RESET_KEYS:
+            app->rebinding_idx = -1;
+            app->settings.key_bindings = d76::default_key_bindings();
+            refresh_keybind_buttons(*app);
+            SetDlgItemTextW(hwnd, IDC_LABEL_CONTROLS_TIP, L"Keyboard & mouse bindings reset to defaults.");
+            return 0;
         case IDC_BTN_SAVE:
+            cancel_rebind(*app);
             save_all_settings(*app);
             SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Settings saved to PSPNative.ini and launcher.ini.");
             return 0;
         case IDC_BTN_RESET:
+            app->rebinding_idx = -1;
             app->settings = d76::default_settings();
             apply_settings_to_ui(*app);
             save_all_settings(*app);
             SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Defaults restored and saved.");
             return 0;
         case IDC_BTN_PLAY:
+            cancel_rebind(*app);
             launch_game_process(*app, true);
             return 0;
+        default: {
+            const int cid = LOWORD(wParam);
+            if (cid >= IDC_BTN_KEY_BASE && cid < IDC_BTN_KEY_BASE + static_cast<int>(d76::kKeyActionCount)) {
+                const int idx = cid - IDC_BTN_KEY_BASE;
+                if (app->rebinding_idx == idx) {
+                    cancel_rebind(*app);
+                } else {
+                    app->rebinding_idx = idx;
+                    refresh_keybind_buttons(*app);
+                    SetDlgItemTextW(hwnd, IDC_LABEL_CONTROLS_TIP,
+                                    L"Press any key or Right/Middle/Side mouse button (Esc cancels; click again to cancel).");
+                }
+                return 0;
+            }
+            break;
+        }
         }
         break;
     }
@@ -961,6 +1053,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (app.rebinding_idx >= 0 && app.active_tab == 3) {
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+                const int vk = resolve_vk_from_keymsg(msg.wParam, msg.lParam);
+                if (vk == VK_ESCAPE && app.rebinding_idx != static_cast<int>(d76::KeyAction::Pause)) {
+                    cancel_rebind(app, L"Rebinding cancelled.");
+                } else {
+                    finish_rebind(app, vk);
+                }
+                continue;
+            }
+            if (msg.message == WM_RBUTTONDOWN) {
+                finish_rebind(app, VK_RBUTTON);
+                continue;
+            }
+            if (msg.message == WM_MBUTTONDOWN) {
+                finish_rebind(app, VK_MBUTTON);
+                continue;
+            }
+            if (msg.message == WM_XBUTTONDOWN) {
+                finish_rebind(app, HIWORD(msg.wParam) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2);
+                continue;
+            }
+        }
         if (!IsDialogMessageW(app.hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

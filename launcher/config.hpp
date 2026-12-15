@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../src/keybindings.hpp"
+
 #include <filesystem>
 #include <string>
 
@@ -36,6 +38,7 @@ struct LauncherSettings {
     int mouse_sensitivity = 12;
     bool invert_camera_y = false;
     bool modern_gamepad_triggers = false; // false = Native PSP 1:1 (default), true = RT/LT Gas/Brake
+    KeyBindings key_bindings = default_key_bindings();
 
     // Launcher-only preferences (saved in launcher.ini)
     std::string language = "en"; // en | es | fr | de | it

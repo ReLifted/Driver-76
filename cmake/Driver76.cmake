@@ -8,10 +8,12 @@ function(driver76_profile)
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}"
         "${src}/driver76.inl" "${src}/psmf.inl" "${src}/movies.inl" "${src}/audio.inl"
-        "${src}/profile_name.inl" "${src}/vblank.inl" "${src}/savedata.inl")
+        "${src}/profile_name.inl" "${src}/vblank.inl" "${src}/savedata.inl"
+        "${src}/sim_controls_patch.inl")
     file(READ "${original}" host)
     file(READ "${src}/driver76.inl" driver)
     file(READ "${src}/psmf.inl" psmf)
+    file(READ "${src}/sim_controls_patch.inl" sim_controls_patch)
     string(REPLACE "#include \"vcs_camera_input.hpp\""
         "#include \"vcs_camera_input.hpp\"\n#include \"vcs_runtime_log.hpp\""
         host "${host}")
@@ -21,6 +23,19 @@ function(driver76_profile)
         message(FATAL_ERROR "Unexpected PSPRecomp host version")
     endif()
     string(REPLACE "${anchor}" "${anchor}\n${driver}\n${psmf}" host "${host}")
+    set(io_virt_anchor "const std::size_t read = read_virtual_disc(\n                    virtual_handle->second,\n                    std::span<std::uint8_t>(guest_destination, static_cast<std::size_t>(size)));")
+    set(io_file_anchor "const auto read = static_cast<std::size_t>(it->second.gcount());")
+    string(FIND "${host}" "${io_virt_anchor}" iov_pos)
+    string(FIND "${host}" "${io_file_anchor}" iof_pos)
+    if(iov_pos EQUAL -1 OR iof_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find sceIoRead hooks in PSPRecomp host")
+    endif()
+    string(REPLACE "${io_virt_anchor}"
+        "${io_virt_anchor}\n                d76_patch_sim_controls_if_present(guest_destination, read);"
+        host "${host}")
+    string(REPLACE "${io_file_anchor}"
+        "${io_file_anchor}\n            d76_patch_sim_controls_if_present(guest_destination, read);"
+        host "${host}")
     set(movie "const auto source = identify_pmf_source(bytes, header);")
     string(FIND "${host}" "${movie}" pos)
     if(pos EQUAL -1)
@@ -149,7 +164,7 @@ function(driver76_profile)
         message(FATAL_ERROR "Cannot find execute_ge_list in PSPRecomp host")
     endif()
     file(READ "${src}/vblank.inl" vblank_present)
-    string(REPLACE "${present_anchor}" "void report_vblank_timing() {\n    ${vblank_diagnostics}}\n\n${vblank_present}\n${present_anchor}" host "${host}")
+    string(REPLACE "${present_anchor}" "${sim_controls_patch}\n\nvoid report_vblank_timing() {\n    ${vblank_diagnostics}}\n\n${vblank_present}\n${present_anchor}" host "${host}")
     # Recover cleanly from transient invalid GE PC / malformed chunk errors instead
     # of permanently freezing the display window during extended gameplay.
     set(ge_loop_start "    list.state = GeListState::Running;\n    while (list.executed_commands < kMaximumCommandsPerRun) {")
@@ -290,12 +305,18 @@ function(driver76_profile)
     list(APPEND sources "${adapted}")
 
     # Replace the generic GTA VCS keyboard/gamepad bindings with Driver '76's
-    # native PC keyboard/mouse controls and native PSP 1:1 gamepad controls
-    # (with optional ModernControlScheme=true for RT/LT gas/brake).
+    # customizable PC keyboard/mouse controls ([Keyboard] in PSPNative.ini),
+    # native mouse/right-stick on-foot camera, separate Horn (H / L3), and
+    # native PSP 1:1 gamepad controls (with optional ModernControlScheme=true).
     set(orig_window "${CMAKE_SOURCE_DIR}/host/display_window.cpp")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_window}" "${src}/controls.inl")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${orig_window}" "${src}/controls.inl" "${src}/keybindings.hpp")
     file(READ "${orig_window}" window_src)
-    # Fall through to XInput if SDL3 port_input initializes with no connected pad.
+    string(REPLACE "#include \"vcs_vehicle_input.hpp\""
+        "#include \"vcs_vehicle_input.hpp\"\n#include \"${src}/keybindings.hpp\""
+        window_src "${window_src}")
+    # Fall through to XInput if SDL3 port_input initializes with no connected pad,
+    # and forward Left Stick click (PORT_BTN_LS -> XInput 0x0040) for Horn.
     set(sdl_fallback_from "        port_input_pad(0, &p);\n        if (!p.connected) return false;")
     set(sdl_fallback_end "        shaped = true;\n        return true;\n    }")
     string(FIND "${window_src}" "${sdl_fallback_from}" sfirst)
@@ -303,6 +324,9 @@ function(driver76_profile)
     if(sfirst EQUAL -1 OR slast LESS_EQUAL sfirst)
         message(FATAL_ERROR "Cannot find SDL3 port_input pad reader in display_window.cpp")
     endif()
+    string(REPLACE "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}};"
+        "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}, {PORT_BTN_LS, 0x0040u}};"
+        window_src "${window_src}")
     string(REPLACE "${sdl_fallback_from}" "        port_input_pad(0, &p);\n        if (p.connected) {" window_src "${window_src}")
     string(REPLACE "${sdl_fallback_end}" "        shaped = true;\n        return true;\n        }\n    }" window_src "${window_src}")
     set(kb_start "constexpr KeyBinding kKeyBindings[] = {")
@@ -316,13 +340,48 @@ function(driver76_profile)
     string(SUBSTRING "${window_src}" ${klast} -1 kafter)
     file(READ "${src}/controls.inl" controls_inl)
     set(window_src "${kbefore}${controls_inl}\n${kafter}")
-    set(drive_anchor "input.accelerate = key_down(kMoveForward);\n    input.brake = key_down(kMoveBack);")
-    string(FIND "${window_src}" "${drive_anchor}" pos)
-    if(pos EQUAL -1)
-        message(FATAL_ERROR "Cannot find WASD drive input hook in display_window.cpp")
+    set(kb_poll_anchor "    if (!state.focused.load(std::memory_order_relaxed)) return publish();\n\n    for (const KeyBinding &binding : kKeyBindings)\n        if (key_down(binding.virtual_key)) input.buttons |= binding.psp_button;\n    for (const KeyBinding &binding : kMouseBindings)\n        if (key_down(binding.virtual_key)) input.buttons |= binding.psp_button;")
+    string(FIND "${window_src}" "${kb_poll_anchor}" kp_pos)
+    if(kp_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find keyboard poll block in display_window.cpp")
     endif()
+    string(REPLACE "${kb_poll_anchor}"
+        "    if (!state.focused.load(std::memory_order_relaxed)) { g_d76_horn_down.store(false, std::memory_order_relaxed); return publish(); }\n\n    bool d76_horn = false;\n    d76_apply_keyboard_bindings(input, d76_horn);"
+        window_src "${window_src}")
+    string(REPLACE "if (!display_window_enabled()) return publish();"
+        "if (!display_window_enabled()) { g_d76_horn_down.store(false, std::memory_order_relaxed); return publish(); }"
+        window_src "${window_src}")
+    string(REPLACE "if (!state.ready.load(std::memory_order_acquire)) return publish();"
+        "if (!state.ready.load(std::memory_order_acquire)) { g_d76_horn_down.store(false, std::memory_order_relaxed); return publish(); }"
+        window_src "${window_src}")
+    set(move_start "    int move_x = 0;\n    int move_y = 0;\n    if (key_down(kMoveLeft)) move_x -= 1;\n    if (key_down(kMoveRight)) move_x += 1;\n    if (!driving) {\n        if (key_down(kMoveForward)) move_y -= 1;\n        if (key_down(kMoveBack)) move_y += 1;\n    } else {")
+    set(drive_anchor "    input.accelerate = key_down(kMoveForward);\n    input.brake = key_down(kMoveBack);\n    // Left Alt is San Andreas' walk modifier: half deflection instead of full.\n    const int reach = key_down(VK_LMENU) ? 60 : 127;")
+    string(FIND "${window_src}" "${move_start}" m_pos)
+    string(FIND "${window_src}" "${drive_anchor}" d_pos)
+    if(m_pos EQUAL -1 OR d_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find movement/drive input hook in display_window.cpp")
+    endif()
+    string(REPLACE "${move_start}"
+        "    const auto &d76_kb = d76_key_bindings();\n    const int kFwd = d76_kb[d76::KeyAction::MoveForward];\n    const int kBack = d76_kb[d76::KeyAction::MoveBack];\n    const int kLeft = d76_kb[d76::KeyAction::MoveLeft];\n    const int kRight = d76_kb[d76::KeyAction::MoveRight];\n    int move_x = 0;\n    int move_y = 0;\n    if (kLeft > 0 && key_down(kLeft)) move_x -= 1;\n    if (kRight > 0 && key_down(kRight)) move_x += 1;\n    if (!driving) {\n        if (kFwd > 0 && key_down(kFwd)) move_y -= 1;\n        if (kBack > 0 && key_down(kBack)) move_y += 1;\n    } else {"
+        window_src "${window_src}")
     string(REPLACE "${drive_anchor}"
-        "${drive_anchor}\n    if (input.accelerate) input.buttons |= kPspCross;\n    if (input.brake && !key_down(VK_LSHIFT) && !key_down(VK_LMENU)) input.buttons |= kPspSquare;"
+        "    input.accelerate = (kFwd > 0 && key_down(kFwd));\n    input.brake = (kBack > 0 && key_down(kBack));\n    if (input.accelerate) input.buttons |= kPspCross;\n    if (input.brake && (!key_down(VK_LSHIFT) || d76::key_bindings_contains(d76_kb, VK_LSHIFT)) && (!key_down(VK_LMENU) || d76::key_bindings_contains(d76_kb, VK_LMENU))) input.buttons |= kPspSquare;\n    const int reach = (!d76::key_bindings_contains(d76_kb, VK_LMENU) && key_down(VK_LMENU)) ? 60 : 127;"
+        window_src "${window_src}")
+    set(pad_horn_anchor "            if (b & kPadDpadRight) input.buttons |= kPspRight;")
+    string(FIND "${window_src}" "${pad_horn_anchor}" ph_pos)
+    if(ph_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find gamepad D-Pad block in display_window.cpp")
+    endif()
+    string(REPLACE "${pad_horn_anchor}"
+        "${pad_horn_anchor}\n            if ((b & 0x0040u) || ((b & kPadA) && (b & kPadB))) d76_horn = true;"
+        window_src "${window_src}")
+    set(end_input_anchor "    return publish();\n}\n\nbool display_window_close_requested() {")
+    string(FIND "${window_src}" "${end_input_anchor}" ei_pos)
+    if(ei_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find display_window_input tail in display_window.cpp")
+    endif()
+    string(REPLACE "${end_input_anchor}"
+        "    g_d76_horn_down.store(d76_horn, std::memory_order_relaxed);\n    return publish();\n}\n\nbool d76_horn_down() noexcept {\n    return g_d76_horn_down.load(std::memory_order_relaxed);\n}\n\nbool display_window_close_requested() {"
         window_src "${window_src}")
     set(trig_start "if (!driving) {\n                if (pad.gamepad.left_trigger > 64u) input.buttons |= kPspLTrigger;\n                if (pad.gamepad.right_trigger > 64u) input.buttons |= kPspRTrigger;\n            }")
     set(trig_end "if (pad.gamepad.right_trigger > 64u) input.accelerate = true;\n            if (pad.gamepad.left_trigger > 64u) input.brake = true;")
@@ -386,6 +445,69 @@ function(driver76_profile)
     endif()
     list(REMOVE_ITEM sources "${orig_main}")
     list(APPEND sources "${adapted_main}")
+
+    # Allow [Keyboard] section in PSPNative.ini without emitting unknown-section warnings.
+    set(orig_cfg "${CMAKE_SOURCE_DIR}/host/vcs_config.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_cfg}")
+    file(READ "${orig_cfg}" cfg_src)
+    set(cfg_anchor "section == \"simulate hdr\") {")
+    string(FIND "${cfg_src}" "${cfg_anchor}" cfg_pos)
+    if(NOT cfg_pos EQUAL -1)
+        string(REPLACE "${cfg_anchor}" "section == \"simulate hdr\" || section == \"keyboard\") {" cfg_src "${cfg_src}")
+        set(adapted_cfg "${CMAKE_BINARY_DIR}/driver76_vcs_config.cpp")
+        file(CONFIGURE OUTPUT "${adapted_cfg}" CONTENT "${cfg_src}" @ONLY)
+        if(orig_cfg IN_LIST sources)
+            list(REMOVE_ITEM sources "${orig_cfg}")
+            list(APPEND sources "${adapted_cfg}")
+        endif()
+    endif()
+
+    # Feed Driver '76's PS2 controller struct (L_08A2B300 in generated_unit_0068.cpp)
+    # with raw mouse / gamepad right-stick camera floats (bypassing the 45-count PS2
+    # analog deadzone) and dedicated BUTTON_LEFT_THUMB horn input.
+    set(orig_u68 "")
+    foreach(s IN LISTS sources)
+        if(s MATCHES "generated_unit_0068\\.cpp$")
+            set(orig_u68 "${s}")
+            break()
+        endif()
+    endforeach()
+    if(orig_u68)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_u68}")
+        file(READ "${orig_u68}" u68_src)
+        set(u68_hdr "#include <limits>")
+        set(u68_anchor "L_08A2B534:\n    d76_gpr[2] = (d76_gpr[18] | 0u);")
+        string(FIND "${u68_src}" "${u68_anchor}" u68_pos)
+        if(u68_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find controller update hook L_08A2B534 in generated_unit_0068.cpp")
+        endif()
+        string(REPLACE "${u68_hdr}"
+            "${u68_hdr}\n#include <algorithm>\nnamespace vcs { int vcs_camera_axis_x() noexcept; int vcs_camera_axis_y() noexcept; bool d76_horn_down() noexcept; }"
+            u68_src "${u68_src}")
+        string(REPLACE "${u68_anchor}" [=[L_08A2B534:
+    {
+        const std::uint8_t d76_horn_val = vcs::d76_horn_down() ? 255u : 0u;
+        aot_mem.aot_store8(d76_gpr[17] + 128u, d76_horn_val);
+        aot_mem.aot_store8(d76_gpr[17] + 166u, d76_horn_val);
+        const float d76_rx = std::clamp(static_cast<float>(vcs::vcs_camera_axis_x()) / 127.0f, -1.0f, 1.0f);
+        const float d76_ry = std::clamp(static_cast<float>(vcs::vcs_camera_axis_y()) / 127.0f, -1.0f, 1.0f);
+        const std::uint32_t d76_rxb = __builtin_bit_cast(std::uint32_t, d76_rx);
+        const std::uint32_t d76_ryb = __builtin_bit_cast(std::uint32_t, d76_ry);
+        aot_mem.aot_store32(d76_gpr[17] + 60u, d76_rxb);
+        aot_mem.aot_store32(d76_gpr[17] + 64u, d76_ryb);
+        aot_mem.aot_store32(d76_gpr[17] + 76u, d76_rxb);
+        aot_mem.aot_store32(d76_gpr[17] + 80u, d76_ryb);
+    }
+    d76_gpr[2] = (d76_gpr[18] | 0u);]=]
+            u68_src "${u68_src}")
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_gen")
+        set(adapted_u68 "${CMAKE_BINARY_DIR}/d76_gen/generated_unit_0068.cpp")
+        file(CONFIGURE OUTPUT "${adapted_u68}" CONTENT "${u68_src}" @ONLY)
+        get_filename_component(d76_u68_dir "${orig_u68}" DIRECTORY)
+        target_include_directories(PSPNative PRIVATE "${d76_u68_dir}")
+        list(REMOVE_ITEM sources "${orig_u68}")
+        list(APPEND sources "${adapted_u68}")
+    endif()
 
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76GeFixes.cmake")
     driver76_apply_ge_fixes(sources)

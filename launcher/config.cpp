@@ -178,6 +178,15 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
             if (k == "MouseSensitivity") s.mouse_sensitivity = std::clamp(parse_int(v, s.mouse_sensitivity), 1, 50);
             else if (k == "InvertCameraY") s.invert_camera_y = parse_bool(v, s.invert_camera_y);
             else if (k == "ModernControlScheme") s.modern_gamepad_triggers = parse_bool(v, s.modern_gamepad_triggers);
+        } else if (section == "Keyboard") {
+            for (std::size_t i = 0; i < kKeyActionCount; ++i) {
+                const auto action = static_cast<KeyAction>(i);
+                if (lower_copy(k) == lower_copy(key_action_ini_name(action))) {
+                    const int parsed = ini_name_to_vk(v, s.key_bindings[action]);
+                    if (parsed >= 1 && parsed <= 254) s.key_bindings[action] = parsed;
+                    break;
+                }
+            }
         }
     }
     return true;
@@ -220,6 +229,11 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
         {"InvertCameraY", bool_str(s.invert_camera_y)},
         {"ModernControlScheme", bool_str(s.modern_gamepad_triggers)},
     };
+    auto &kb_sec = updates["Keyboard"];
+    for (std::size_t i = 0; i < kKeyActionCount; ++i) {
+        const auto action = static_cast<KeyAction>(i);
+        kb_sec[key_action_ini_name(action)] = vk_to_ini_name(s.key_bindings[action]);
+    }
     return update_ini_file(path, updates);
 }
 
