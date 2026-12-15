@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "disc_setup.hpp"
+#include "save_slots.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -81,10 +82,12 @@ int main() {
     s.internal_height = 2160;
     s.msaa = 4;
     s.anisotropic_filtering = 16;
+    s.monitor = 1;
     s.audio_volume = 75;
     s.mouse_sensitivity = 18;
     s.invert_camera_y = true;
     s.modern_gamepad_triggers = true;
+    s.show_controls_overlay = true;
     s.key_bindings[d76::KeyAction::Handbrake] = VK_LSHIFT;
     s.key_bindings[d76::KeyAction::Horn] = 'G';
     s.key_bindings[d76::KeyAction::EnterExit] = 'E';
@@ -97,9 +100,11 @@ int main() {
     assert(reloaded.width == 3840 && reloaded.height == 2160);
     assert(reloaded.internal_width == 3840 && reloaded.internal_height == 2160);
     assert(reloaded.msaa == 4 && reloaded.anisotropic_filtering == 16);
+    assert(reloaded.monitor == 1);
     assert(reloaded.audio_volume == 75);
     assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
     assert(reloaded.modern_gamepad_triggers == true);
+    assert(reloaded.show_controls_overlay == true);
     assert(reloaded.key_bindings[d76::KeyAction::Handbrake] == VK_LSHIFT);
     assert(reloaded.key_bindings[d76::KeyAction::Horn] == 'G');
     assert(reloaded.key_bindings[d76::KeyAction::EnterExit] == 'E');
@@ -124,10 +129,12 @@ int main() {
     const auto lini = tmp / "launcher.ini";
     s.language = "es";
     s.profile_name = "Ray76";
+    s.active_save_slot = "hard-mode";
     assert(d76::save_launcher_ini(lini, s));
     d76::LauncherSettings lreloaded = d76::default_settings();
     assert(d76::load_launcher_ini(lini, lreloaded));
-    assert(lreloaded.language == "es" && lreloaded.profile_name == "Ray76");
+    assert(lreloaded.language == "es" && lreloaded.profile_name == "Ray76" &&
+           lreloaded.active_save_slot == "hard-mode");
 
     // 3. Parse the real ULES00740.json profile if present next to repo root.
     const auto prof_path = std::filesystem::current_path() / "profiles" / "ULES00740.json";
@@ -213,6 +220,56 @@ int main() {
         synth.iso_sha256[0] = (synth.iso_sha256[0] == 'a') ? 'b' : 'a';
         assert(!d76::extract_iso_to_data(iso_path, data_dir, synth, nullptr, err));
         assert(err.find("SHA-256") != std::string::npos);
+    }
+
+    // 5. Multi-save playthrough slots (list, create, duplicate, update profile, delete, guards).
+    {
+        const auto bin_dir = tmp / "bin_slots";
+        std::filesystem::create_directories(bin_dir / "SAVEDATA" / "ULES00740001", ec);
+        {
+            std::ofstream sf(bin_dir / "SAVEDATA" / "ULES00740001" / "00000000.000", std::ios::binary);
+            sf << "dummy-save-data-1234";
+        }
+        auto slots = d76::list_save_slots(bin_dir, "Ray");
+        assert(slots.size() == 1);
+        assert(slots[0].is_default && slots[0].id.empty() && slots[0].has_save);
+        assert(d76::format_save_slot_combo_label(slots[0]).find("Default") == 0);
+
+        d76::SaveSlot s1{}, s2{}, dup{};
+        std::string err;
+        assert(d76::create_save_slot(bin_dir, "Partida 2!", "Slink", s1, err));
+        assert(s1.id == "partida_2" && !s1.has_save && s1.profile_name == "Slink");
+        // Duplicate display name must produce a unique folder slug (_2).
+        assert(d76::create_save_slot(bin_dir, "Partida 2!", "Zhou", s2, err));
+        assert(s2.id == "partida_2_2" && s2.profile_name == "Zhou");
+
+        // Update profile name persisted in slot.ini.
+        assert(d76::update_save_slot_profile_name(bin_dir, s1.id, "Ray76"));
+        slots = d76::list_save_slots(bin_dir, "Ray");
+        assert(slots.size() == 3);
+        bool found_s1 = false;
+        for (const auto &sl : slots) {
+            if (sl.id == s1.id) {
+                assert(sl.profile_name == "Ray76");
+                found_s1 = true;
+            }
+        }
+        assert(found_s1);
+
+        // Duplicate Default slot into a custom slot, verifying save payload is copied.
+        assert(d76::duplicate_save_slot(bin_dir, slots[0], "Backup Run", dup, err));
+        assert(dup.id == "backup_run" && dup.has_save);
+        assert(std::filesystem::is_regular_file(dup.path / "ULES00740001" / "00000000.000"));
+        assert(std::filesystem::file_size(dup.path / "ULES00740001" / "00000000.000") == 20);
+
+        // Guard against deleting Default or path-traversal IDs.
+        assert(!d76::delete_save_slot(bin_dir, "", err));
+        assert(!d76::delete_save_slot(bin_dir, "../SAVEDATA", err));
+        assert(std::filesystem::is_regular_file(bin_dir / "SAVEDATA" / "ULES00740001" / "00000000.000"));
+
+        // Delete custom slot cleanly.
+        assert(d76::delete_save_slot(bin_dir, dup.id, err));
+        assert(!std::filesystem::exists(dup.path));
     }
 
     std::filesystem::remove_all(tmp, ec);

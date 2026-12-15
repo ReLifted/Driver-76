@@ -9,6 +9,7 @@ add_executable(Driver76Launcher WIN32
     main.cpp
     config.cpp
     disc_setup.cpp
+    save_slots.cpp
     launcher.rc
 )
 set_target_properties(Driver76Launcher PROPERTIES
@@ -27,6 +28,7 @@ add_executable(launcher_tests
     test_launcher.cpp
     config.cpp
     disc_setup.cpp
+    save_slots.cpp
 )
 target_compile_definitions(launcher_tests PRIVATE UNICODE _UNICODE)
 target_link_libraries(launcher_tests PRIVATE bcrypt)

@@ -160,6 +160,7 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
             else if (k == "UpscaleFilter") s.upscale_filter = v;
             else if (k == "VSync") s.vsync = parse_bool(v, s.vsync);
             else if (k == "Adapter") s.adapter = parse_int(v, s.adapter);
+            else if (k == "Monitor") s.monitor = std::clamp(parse_int(v, s.monitor), -1, 64);
             else if (k == "ShowFPS") s.show_fps = parse_bool(v, s.show_fps);
         } else if (section == "Rendering") {
             if (k == "InternalResolutionMode") s.internal_resolution_mode = v;
@@ -178,6 +179,7 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
             if (k == "MouseSensitivity") s.mouse_sensitivity = std::clamp(parse_int(v, s.mouse_sensitivity), 1, 50);
             else if (k == "InvertCameraY") s.invert_camera_y = parse_bool(v, s.invert_camera_y);
             else if (k == "ModernControlScheme") s.modern_gamepad_triggers = parse_bool(v, s.modern_gamepad_triggers);
+            else if (k == "ControlsOverlay") s.show_controls_overlay = parse_bool(v, s.show_controls_overlay);
         } else if (section == "Keyboard") {
             for (std::size_t i = 0; i < kKeyActionCount; ++i) {
                 const auto action = static_cast<KeyAction>(i);
@@ -203,6 +205,7 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
         {"UpscaleFilter", s.upscale_filter},
         {"VSync", bool_str(s.vsync)},
         {"Adapter", std::to_string(s.adapter)},
+        {"Monitor", std::to_string(s.monitor)},
         {"ShowFPS", bool_str(s.show_fps)},
     };
     updates["Rendering"] = {
@@ -228,6 +231,7 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
         {"MouseSensitivity", std::to_string(s.mouse_sensitivity)},
         {"InvertCameraY", bool_str(s.invert_camera_y)},
         {"ModernControlScheme", bool_str(s.modern_gamepad_triggers)},
+        {"ControlsOverlay", bool_str(s.show_controls_overlay)},
     };
     auto &kb_sec = updates["Keyboard"];
     for (std::size_t i = 0; i < kKeyActionCount; ++i) {
@@ -259,6 +263,8 @@ bool load_launcher_ini(const std::filesystem::path &path, LauncherSettings &s) {
                 s.profile_name = v;
             else if (k == "LastIsoPath")
                 s.last_iso_path = v;
+            else if (k == "SaveSlot")
+                s.active_save_slot = v;
         }
     }
     return true;
@@ -270,6 +276,7 @@ bool save_launcher_ini(const std::filesystem::path &path, const LauncherSettings
         {"Language", s.language},
         {"ProfileName", s.profile_name.empty() ? "Player" : s.profile_name},
         {"LastIsoPath", s.last_iso_path},
+        {"SaveSlot", s.active_save_slot},
     };
     return update_ini_file(path, updates);
 }

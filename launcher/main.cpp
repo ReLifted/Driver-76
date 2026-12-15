@@ -9,10 +9,13 @@
 
 #include "config.hpp"
 #include "disc_setup.hpp"
+#include "save_slots.hpp"
+#include "../src/monitors.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -39,11 +42,17 @@ enum ControlId : int {
     IDC_BTN_OPEN_SAVES,
     IDC_PROGRESS,
     IDC_PROGRESS_LABEL,
+    IDC_COMBO_SAVE_SLOT,
+    IDC_BTN_NEW_SAVE,
+    IDC_BTN_DUP_SAVE,
+    IDC_BTN_DEL_SAVE,
+    IDC_LABEL_SAVE_INFO,
     IDC_COMBO_LANGUAGE,
     IDC_EDIT_PROFILE,
 
     // Tab 1: Graphics
     IDC_COMBO_DISPLAY_MODE = 300,
+    IDC_COMBO_MONITOR,
     IDC_COMBO_OUT_RES,
     IDC_COMBO_INT_RES,
     IDC_COMBO_UPSCALE,
@@ -59,12 +68,17 @@ enum ControlId : int {
     IDC_CHK_AUDIO_ENABLED = 400,
     IDC_SLIDER_VOLUME,
     IDC_LABEL_VOLUME_VAL,
+    IDC_BTN_VOL_MINUS,
+    IDC_BTN_VOL_PLUS,
 
     // Tab 3: Controls
     IDC_COMBO_GAMEPAD_MODE = 500,
     IDC_SLIDER_MOUSE_SENS,
     IDC_LABEL_MOUSE_VAL,
+    IDC_BTN_SENS_MINUS,
+    IDC_BTN_SENS_PLUS,
     IDC_CHK_INVERT_Y,
+    IDC_CHK_CONTROLS_OVERLAY,
     IDC_BTN_RESET_KEYS = 510,
     IDC_LABEL_CONTROLS_TIP = 511,
     IDC_BTN_KEY_BASE = 520,
@@ -141,6 +155,16 @@ std::filesystem::path executable_dir() {
     }
     buf.resize(n);
     return std::filesystem::path(buf).parent_path();
+}
+
+std::vector<std::wstring> enumerate_monitor_labels() {
+    std::vector<std::wstring> out;
+    out.push_back(L"Primary Monitor (Default)");
+    const auto mons = d76::enumerate_monitors();
+    for (std::size_t i = 0; i < mons.size(); ++i) {
+        out.push_back(d76::format_monitor_label(i, mons[i]));
+    }
+    return out;
 }
 
 std::vector<std::wstring> enumerate_gpus() {
@@ -234,6 +258,8 @@ struct AppState {
     d76::DiscStatus disc_status;
     d76::LauncherSettings settings;
     std::vector<std::wstring> gpus;
+    std::vector<std::wstring> monitors;
+    std::vector<d76::SaveSlot> save_slots;
 
     int active_tab = 0;
     int rebinding_idx = -1;
@@ -266,7 +292,7 @@ HWND add_ctrl(AppState &app, int tab, const wchar_t *cls, const wchar_t *text,
 }
 
 constexpr wchar_t kDefaultControlsTip[] =
-    L"Mouse & Right Stick move on-foot camera (Driver '76 has no jump). Gamepad: L3 or A+B = Horn.";
+    L"Mouse & Right Stick move camera on foot & in vehicles (click window to lock cursor, Alt+Tab to unlock). Gamepad: L3 or A+B = Horn.";
 
 void refresh_keybind_buttons(AppState &app) {
     for (int i = 0; i < static_cast<int>(d76::kKeyActionCount); ++i) {
@@ -347,8 +373,10 @@ void apply_settings_to_ui(AppState &app) {
     SendDlgItemMessageW(app.hwnd, IDC_COMBO_LANGUAGE, CB_SETCURSEL, lang_idx, 0);
     SetDlgItemTextW(app.hwnd, IDC_EDIT_PROFILE, utf8_to_wide(s.profile_name).c_str());
 
-    // Display mode
+    // Display mode & monitor
     SendDlgItemMessageW(app.hwnd, IDC_COMBO_DISPLAY_MODE, CB_SETCURSEL, s.fullscreen ? 0 : 1, 0);
+    const int mon_idx = (s.monitor >= 0 && static_cast<std::size_t>(s.monitor + 1) < app.monitors.size()) ? (s.monitor + 1) : 0;
+    SendDlgItemMessageW(app.hwnd, IDC_COMBO_MONITOR, CB_SETCURSEL, mon_idx, 0);
 
     // Output resolution
     int out_idx = 0;
@@ -425,6 +453,7 @@ void apply_settings_to_ui(AppState &app) {
     SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_SETPOS, TRUE, s.mouse_sensitivity);
     SetDlgItemTextW(app.hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(s.mouse_sensitivity).c_str());
     CheckDlgButton(app.hwnd, IDC_CHK_INVERT_Y, s.invert_camera_y ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(app.hwnd, IDC_CHK_CONTROLS_OVERLAY, s.show_controls_overlay ? BST_CHECKED : BST_UNCHECKED);
 }
 
 void read_settings_from_ui(AppState &app) {
@@ -443,6 +472,8 @@ void read_settings_from_ui(AppState &app) {
     s.profile_name = prof;
 
     s.fullscreen = (SendDlgItemMessageW(app.hwnd, IDC_COMBO_DISPLAY_MODE, CB_GETCURSEL, 0, 0) == 0);
+    const int mon_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_MONITOR, CB_GETCURSEL, 0, 0));
+    s.monitor = (mon_idx > 0) ? (mon_idx - 1) : -1;
 
     const int out_idx = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_COMBO_OUT_RES, CB_GETCURSEL, 0, 0));
     if (out_idx >= 0 && out_idx < static_cast<int>(std::size(kOutputResPresets))) {
@@ -484,18 +515,242 @@ void read_settings_from_ui(AppState &app) {
     s.modern_gamepad_triggers = (SendDlgItemMessageW(app.hwnd, IDC_COMBO_GAMEPAD_MODE, CB_GETCURSEL, 0, 0) == 1);
     s.mouse_sensitivity = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_GETPOS, 0, 0));
     s.invert_camera_y = (IsDlgButtonChecked(app.hwnd, IDC_CHK_INVERT_Y) == BST_CHECKED);
+    s.show_controls_overlay = (IsDlgButtonChecked(app.hwnd, IDC_CHK_CONTROLS_OVERLAY) == BST_CHECKED);
 }
 
 void save_all_settings(AppState &app) {
     read_settings_from_ui(app);
+    if (!app.settings.active_save_slot.empty()) {
+        d76::update_save_slot_profile_name(app.paths.bin_dir, app.settings.active_save_slot, app.settings.profile_name);
+        for (auto &slot : app.save_slots) {
+            if (slot.id == app.settings.active_save_slot) {
+                slot.profile_name = app.settings.profile_name;
+                break;
+            }
+        }
+    }
     d76::save_pspnative_ini(app.paths.pspnative_ini, app.settings);
     d76::save_launcher_ini(app.paths.launcher_ini, app.settings);
+}
+
+const d76::SaveSlot *active_save_slot(const AppState &app) {
+    if (app.save_slots.empty()) return nullptr;
+    for (const auto &slot : app.save_slots) {
+        if (slot.id == app.settings.active_save_slot) return &slot;
+    }
+    return &app.save_slots.front();
+}
+
+void update_save_slot_info_ui(AppState &app) {
+    const d76::SaveSlot *slot = active_save_slot(app);
+    if (!slot) return;
+    const std::wstring rel = slot->is_default
+        ? L"SAVEDATA"
+        : (L"SAVEDATA_SLOTS\\" + utf8_to_wide(slot->id));
+    std::wstring info = L"Folder: " + rel + L"   |   Status: " + utf8_to_wide(slot->last_modified_label);
+    SetDlgItemTextW(app.hwnd, IDC_LABEL_SAVE_INFO, info.c_str());
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_DEL_SAVE), !app.busy.load() && !slot->is_default);
+}
+
+void refresh_save_slots_ui(AppState &app, bool sync_profile_edit) {
+    app.save_slots = d76::list_save_slots(app.paths.bin_dir, app.settings.profile_name);
+    HWND cb = GetDlgItem(app.hwnd, IDC_COMBO_SAVE_SLOT);
+    if (!cb) return;
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    int selected = 0;
+    bool found = false;
+    for (int i = 0; i < static_cast<int>(app.save_slots.size()); ++i) {
+        const std::wstring label = utf8_to_wide(d76::format_save_slot_combo_label(app.save_slots[static_cast<std::size_t>(i)]));
+        SendMessageW(cb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (app.save_slots[static_cast<std::size_t>(i)].id == app.settings.active_save_slot) {
+            selected = i;
+            found = true;
+        }
+    }
+    if (!found) {
+        app.settings.active_save_slot.clear();
+        selected = 0;
+    }
+    SendMessageW(cb, CB_SETCURSEL, selected, 0);
+    if (sync_profile_edit && !app.save_slots.empty()) {
+        const auto &slot = app.save_slots[static_cast<std::size_t>(selected)];
+        if (!slot.is_default && !slot.profile_name.empty()) {
+            app.settings.profile_name = slot.profile_name;
+            SetDlgItemTextW(app.hwnd, IDC_EDIT_PROFILE, utf8_to_wide(slot.profile_name).c_str());
+        }
+    }
+    update_save_slot_info_ui(app);
+}
+
+struct NamePromptState {
+    HWND edit = nullptr;
+    bool accepted = false;
+    std::wstring result;
+    bool closed = false;
+};
+
+LRESULT CALLBACK name_prompt_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto *st = reinterpret_cast<NamePromptState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_COMMAND: {
+        const int id = LOWORD(wParam);
+        if (st && (id == IDOK || id == IDCANCEL)) {
+            if (id == IDOK) {
+                wchar_t buf[128]{};
+                GetWindowTextW(st->edit, buf, 128);
+                st->result = buf;
+                st->accepted = true;
+            }
+            st->closed = true;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    }
+    case WM_CLOSE:
+        if (st) st->closed = true;
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool prompt_playthrough_name(AppState &app, const wchar_t *title, const wchar_t *prompt,
+                             const std::wstring &initial_text, std::string &out_name) {
+    static bool registered = false;
+    constexpr wchar_t kPromptClass[] = L"Driver76SavePromptDlg";
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = name_prompt_wndproc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszClassName = kPromptClass;
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    const int w = scale_dpi(app.hwnd, 360);
+    const int h = scale_dpi(app.hwnd, 150);
+    RECT pr{};
+    GetWindowRect(app.hwnd, &pr);
+    const int x = pr.left + ((pr.right - pr.left) - w) / 2;
+    const int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
+
+    NamePromptState st{};
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, kPromptClass, title,
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                               x, y, w, h, app.hwnd, nullptr, hInst, nullptr);
+    if (!dlg) return false;
+    SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+    const BOOL dark_bar = TRUE;
+    DwmSetWindowAttribute(dlg, 20, &dark_bar, sizeof(dark_bar));
+
+    HWND lbl = CreateWindowExW(0, L"STATIC", prompt, WS_CHILD | WS_VISIBLE,
+                               scale_dpi(app.hwnd, 16), scale_dpi(app.hwnd, 14),
+                               scale_dpi(app.hwnd, 316), scale_dpi(app.hwnd, 20),
+                               dlg, nullptr, hInst, nullptr);
+    set_font(lbl, app.font_ui);
+
+    st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial_text.c_str(),
+                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                              scale_dpi(app.hwnd, 16), scale_dpi(app.hwnd, 40),
+                              scale_dpi(app.hwnd, 316), scale_dpi(app.hwnd, 24),
+                              dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)), hInst, nullptr);
+    set_font(st.edit, app.font_ui);
+    SendMessageW(st.edit, EM_SETLIMITTEXT, 32, 0);
+    SendMessageW(st.edit, EM_SETSEL, 0, -1);
+
+    HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                  scale_dpi(app.hwnd, 166), scale_dpi(app.hwnd, 78),
+                                  scale_dpi(app.hwnd, 78), scale_dpi(app.hwnd, 26),
+                                  dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)), hInst, nullptr);
+    set_font(btn_ok, app.font_bold);
+
+    HWND btn_cancel = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                      scale_dpi(app.hwnd, 254), scale_dpi(app.hwnd, 78),
+                                      scale_dpi(app.hwnd, 78), scale_dpi(app.hwnd, 26),
+                                      dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)), hInst, nullptr);
+    set_font(btn_cancel, app.font_ui);
+
+    EnableWindow(app.hwnd, FALSE);
+    SetFocus(st.edit);
+
+    MSG msg{};
+    while (!st.closed && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(app.hwnd, TRUE);
+    SetForegroundWindow(app.hwnd);
+
+    if (!st.accepted) return false;
+    std::string utf8 = wide_to_utf8(st.result);
+    while (!utf8.empty() && std::isspace(static_cast<unsigned char>(utf8.front()))) utf8.erase(utf8.begin());
+    while (!utf8.empty() && std::isspace(static_cast<unsigned char>(utf8.back()))) utf8.pop_back();
+    if (utf8.empty()) return false;
+    out_name = std::move(utf8);
+    return true;
+}
+
+std::wstring read_last_runtime_error_line(const std::filesystem::path &bin_dir) {
+    const auto crash_path = bin_dir / "PSPNative_crash.txt";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(crash_path, ec) && std::filesystem::file_size(crash_path, ec) > 0) {
+        std::ifstream in(crash_path);
+        std::string line, out;
+        int count = 0;
+        while (std::getline(in, line) && count < 4) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) {
+                if (!out.empty()) out += "\n";
+                out += line;
+                ++count;
+            }
+        }
+        if (!out.empty()) return utf8_to_wide(out);
+    }
+    const auto log_path = bin_dir / "PSPNative.log";
+    if (std::filesystem::is_regular_file(log_path, ec)) {
+        std::ifstream in(log_path);
+        std::string line, last_err;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.find("runtime stop:") != std::string::npos ||
+                line.find("exception:") != std::string::npos ||
+                line.find("terminate:") != std::string::npos) {
+                last_err = line;
+            }
+        }
+        if (!last_err.empty()) {
+            if (last_err.find("Display window closed by the user") != std::string::npos) return {};
+            return utf8_to_wide(last_err);
+        }
+    }
+    return {};
 }
 
 void set_busy(AppState &app, bool busy) {
     app.busy.store(busy);
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_SELECT_ISO), !busy);
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_VERIFY), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_COMBO_SAVE_SLOT), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_NEW_SAVE), !busy);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_DUP_SAVE), !busy);
+    const d76::SaveSlot *slot = active_save_slot(app);
+    EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_DEL_SAVE), !busy && slot && !slot->is_default);
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_PLAY), !busy);
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_SAVE), !busy);
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_RESET), !busy);
@@ -605,6 +860,21 @@ bool launch_game_process(AppState &app, bool hide_launcher) {
 
     SetEnvironmentVariableW(L"DRIVER76_LANGUAGE", utf8_to_wide(app.settings.language).c_str());
     SetEnvironmentVariableW(L"DRIVER76_PROFILE_NAME", utf8_to_wide(app.settings.profile_name).c_str());
+    SetEnvironmentVariableW(L"DRIVER76_CONTROLS_OVERLAY", app.settings.show_controls_overlay ? L"1" : L"0");
+    SetEnvironmentVariableW(L"DRIVER76_MONITOR", std::to_wstring(app.settings.monitor).c_str());
+    if (const d76::SaveSlot *slot = active_save_slot(app)) {
+        std::error_code ec;
+        std::filesystem::create_directories(slot->path, ec);
+        SetEnvironmentVariableW(L"DRIVER76_SAVEDATA_DIR", slot->path.c_str());
+    } else {
+        SetEnvironmentVariableW(L"DRIVER76_SAVEDATA_DIR", nullptr);
+    }
+
+    // Clear stale crash dump from an earlier session so we only report new crashes.
+    {
+        std::error_code ec;
+        std::filesystem::remove(app.paths.bin_dir / "PSPNative_crash.txt", ec);
+    }
 
     std::wstring cmd = L"\"" + app.paths.game_exe.wstring() + L"\" \"" +
                        boot_bin.wstring() + L"\" \"" + disc_dir.wstring() + L"\"";
@@ -620,9 +890,21 @@ bool launch_game_process(AppState &app, bool hide_launcher) {
     if (hide_launcher && app.hwnd) {
         ShowWindow(app.hwnd, SW_HIDE);
         WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exit_code = 0;
+        GetExitCodeProcess(pi.hProcess, &exit_code);
         CloseHandle(pi.hProcess);
+        refresh_save_slots_ui(app, false);
         ShowWindow(app.hwnd, SW_SHOW);
         SetForegroundWindow(app.hwnd);
+        if (exit_code != 0) {
+            const std::wstring err_line = read_last_runtime_error_line(app.paths.bin_dir);
+            if (!err_line.empty() || exit_code != 4) {
+                std::wstring msg = L"Driver '76 exited unexpectedly (code " + std::to_wstring(exit_code) + L").";
+                if (!err_line.empty()) msg += L"\n\n" + err_line;
+                msg += L"\n\nDetails were written to PSPNative.log in the game folder.";
+                MessageBoxW(app.hwnd, msg.c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+            }
+        }
     } else {
         CloseHandle(pi.hProcess);
     }
@@ -633,7 +915,7 @@ void create_ui(AppState &app) {
     // Tabs
     HWND tabs = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                 scale_dpi(app.hwnd, 16), scale_dpi(app.hwnd, 82),
-                                scale_dpi(app.hwnd, 668), scale_dpi(app.hwnd, 368),
+                                scale_dpi(app.hwnd, 668), scale_dpi(app.hwnd, 416),
                                 app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TABS)),
                                 GetModuleHandleW(nullptr), nullptr);
     set_font(tabs, app.font_ui);
@@ -657,18 +939,25 @@ void create_ui(AppState &app) {
     SendMessageW(prog, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
     add_ctrl(app, 0, L"STATIC", L"Ready.", 0, 34, 260, 628, 20, IDC_PROGRESS_LABEL);
 
-    add_ctrl(app, 0, L"STATIC", L"Game Preferences", 0, 34, 298, 250, 20, 0, 0, app.font_bold);
-    add_ctrl(app, 0, L"STATIC", L"In-Game Language:", 0, 34, 328, 145, 22);
-    HWND cb_lang = add_ctrl(app, 0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 184, 324, 210, 180, IDC_COMBO_LANGUAGE);
+    add_ctrl(app, 0, L"STATIC", L"Save Game / Playthrough", 0, 34, 286, 280, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 34, 310, 340, 180, IDC_COMBO_SAVE_SLOT);
+    add_ctrl(app, 0, L"BUTTON", L"New...", BS_PUSHBUTTON, 382, 309, 86, 26, IDC_BTN_NEW_SAVE);
+    add_ctrl(app, 0, L"BUTTON", L"Duplicate", BS_PUSHBUTTON, 474, 309, 92, 26, IDC_BTN_DUP_SAVE);
+    add_ctrl(app, 0, L"BUTTON", L"Delete", BS_PUSHBUTTON, 572, 309, 90, 26, IDC_BTN_DEL_SAVE);
+    add_ctrl(app, 0, L"STATIC", L"", 0, 34, 340, 628, 18, IDC_LABEL_SAVE_INFO);
+
+    add_ctrl(app, 0, L"STATIC", L"Game Preferences", 0, 34, 368, 250, 20, 0, 0, app.font_bold);
+    add_ctrl(app, 0, L"STATIC", L"In-Game Language:", 0, 34, 396, 145, 22);
+    HWND cb_lang = add_ctrl(app, 0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 184, 392, 210, 180, IDC_COMBO_LANGUAGE);
     for (const wchar_t *l : kLangLabels) SendMessageW(cb_lang, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
 
-    add_ctrl(app, 0, L"STATIC", L"Default Profile Name:", 0, 34, 366, 145, 22);
-    HWND ed_prof = add_ctrl(app, 0, L"EDIT", L"Player", ES_AUTOHSCROLL | WS_BORDER, 184, 362, 210, 24, IDC_EDIT_PROFILE);
+    add_ctrl(app, 0, L"STATIC", L"Profile Name:", 0, 34, 430, 145, 22);
+    HWND ed_prof = add_ctrl(app, 0, L"EDIT", L"Player", ES_AUTOHSCROLL | WS_BORDER, 184, 426, 210, 24, IDC_EDIT_PROFILE);
     SendMessageW(ed_prof, EM_SETLIMITTEXT, 19, 0);
 
     add_ctrl(app, 0, L"STATIC",
-             L"Your ISO is verified read-only and never modified. Extracted data and saves stay inside the data\\ folder.",
-             0, 34, 404, 628, 32);
+             L"Each playthrough keeps its own isolated save folder. Your ISO is verified read-only and never modified.",
+             0, 34, 460, 628, 30);
 
     // ---- Tab 1: Graphics ----
     auto add_row_combo = [&](int row, const wchar_t *label, int id) -> HWND {
@@ -681,25 +970,28 @@ void create_ui(AppState &app) {
     SendMessageW(cb_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Borderless Fullscreen"));
     SendMessageW(cb_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Windowed"));
 
-    HWND cb_out = add_row_combo(1, L"Output Resolution:", IDC_COMBO_OUT_RES);
+    HWND cb_mon = add_row_combo(1, L"Display Monitor:", IDC_COMBO_MONITOR);
+    for (const auto &m : app.monitors) SendMessageW(cb_mon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(m.c_str()));
+
+    HWND cb_out = add_row_combo(2, L"Output Resolution:", IDC_COMBO_OUT_RES);
     for (const auto &r : kOutputResPresets) SendMessageW(cb_out, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(r.label));
 
-    HWND cb_int = add_row_combo(2, L"Internal 3D Resolution:", IDC_COMBO_INT_RES);
+    HWND cb_int = add_row_combo(3, L"Internal 3D Resolution:", IDC_COMBO_INT_RES);
     for (const auto &r : kInternalResPresets) SendMessageW(cb_int, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(r.label));
 
-    HWND cb_up = add_row_combo(3, L"Upscale Filter:", IDC_COMBO_UPSCALE);
+    HWND cb_up = add_row_combo(4, L"Upscale Filter:", IDC_COMBO_UPSCALE);
     for (const wchar_t *l : kUpscaleLabels) SendMessageW(cb_up, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
 
-    HWND cb_msaa = add_row_combo(4, L"Multisampling (MSAA):", IDC_COMBO_MSAA);
+    HWND cb_msaa = add_row_combo(5, L"Multisampling (MSAA):", IDC_COMBO_MSAA);
     for (const wchar_t *l : kMsaaLabels) SendMessageW(cb_msaa, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
 
-    HWND cb_af = add_row_combo(5, L"Anisotropic Filtering:", IDC_COMBO_AF);
+    HWND cb_af = add_row_combo(6, L"Anisotropic Filtering:", IDC_COMBO_AF);
     for (const wchar_t *l : kAfLabels) SendMessageW(cb_af, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
 
-    HWND cb_fps = add_row_combo(6, L"Target Frame Rate:", IDC_COMBO_FPS);
+    HWND cb_fps = add_row_combo(7, L"Target Frame Rate:", IDC_COMBO_FPS);
     for (const wchar_t *l : kFpsLabels) SendMessageW(cb_fps, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(l));
 
-    HWND cb_gpu = add_row_combo(7, L"DirectX 12 GPU:", IDC_COMBO_GPU);
+    HWND cb_gpu = add_row_combo(8, L"DirectX 12 GPU:", IDC_COMBO_GPU);
     for (const auto &g : app.gpus) SendMessageW(cb_gpu, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g.c_str()));
 
     add_ctrl(app, 1, L"BUTTON", L"SMAA Anti-Aliasing", BS_AUTOCHECKBOX, 490, 128, 175, 24, IDC_CHK_SMAA);
@@ -709,11 +1001,15 @@ void create_ui(AppState &app) {
     // ---- Tab 2: Audio ----
     add_ctrl(app, 2, L"STATIC", L"Audio Output", 0, 34, 124, 240, 20, 0, 0, app.font_bold);
     add_ctrl(app, 2, L"BUTTON", L"Enable Game Audio (Music, Voices & SFX)", BS_AUTOCHECKBOX, 34, 154, 340, 24, IDC_CHK_AUDIO_ENABLED);
-    add_ctrl(app, 2, L"STATIC", L"Master Volume:", 0, 34, 198, 120, 22);
-    HWND sl_vol = add_ctrl(app, 2, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 160, 192, 340, 30, IDC_SLIDER_VOLUME);
+    add_ctrl(app, 2, L"STATIC", L"Master Volume:", 0, 34, 198, 114, 22);
+    add_ctrl(app, 2, L"BUTTON", L"-", BS_PUSHBUTTON, 154, 194, 26, 24, IDC_BTN_VOL_MINUS, 0, app.font_bold);
+    HWND sl_vol = add_ctrl(app, 2, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 186, 192, 300, 30, IDC_SLIDER_VOLUME);
     SendMessageW(sl_vol, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+    SendMessageW(sl_vol, TBM_SETLINESIZE, 0, 1);
+    SendMessageW(sl_vol, TBM_SETPAGESIZE, 0, 1);
     SendMessageW(sl_vol, TBM_SETTICFREQ, 10, 0);
-    add_ctrl(app, 2, L"STATIC", L"100%", 0, 512, 198, 60, 22, IDC_LABEL_VOLUME_VAL, 0, app.font_bold);
+    add_ctrl(app, 2, L"BUTTON", L"+", BS_PUSHBUTTON, 492, 194, 26, 24, IDC_BTN_VOL_PLUS, 0, app.font_bold);
+    add_ctrl(app, 2, L"STATIC", L"100%", 0, 528, 198, 56, 22, IDC_LABEL_VOLUME_VAL, 0, app.font_bold);
     add_ctrl(app, 2, L"STATIC",
              L"Driver '76 ReLifted decodes all 161 ATRAC3 soundtrack/dialogue tracks and PMF movie audio natively via FFmpeg.",
              0, 34, 246, 620, 38);
@@ -744,16 +1040,23 @@ void create_ui(AppState &app) {
     SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Modern Triggers (RT/R2 Gas, LT/L2 Brake, L1/R1 = L/R)"));
 
     add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 402, 130, 22);
-    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 168, 398, 220, 28, IDC_SLIDER_MOUSE_SENS);
+    add_ctrl(app, 3, L"BUTTON", L"-", BS_PUSHBUTTON, 168, 398, 26, 24, IDC_BTN_SENS_MINUS, 0, app.font_bold);
+    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 198, 396, 186, 28, IDC_SLIDER_MOUSE_SENS);
     SendMessageW(sl_ms, TBM_SETRANGE, TRUE, MAKELPARAM(1, 30));
+    SendMessageW(sl_ms, TBM_SETLINESIZE, 0, 1);
+    SendMessageW(sl_ms, TBM_SETPAGESIZE, 0, 1);
     SendMessageW(sl_ms, TBM_SETTICFREQ, 5, 0);
-    add_ctrl(app, 3, L"STATIC", L"12", 0, 398, 402, 40, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"+", BS_PUSHBUTTON, 388, 398, 26, 24, IDC_BTN_SENS_PLUS, 0, app.font_bold);
+    add_ctrl(app, 3, L"STATIC", L"12", 0, 422, 402, 34, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
     add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 400, 160, 24, IDC_CHK_INVERT_Y);
+    add_ctrl(app, 3, L"BUTTON",
+             L"Show Controls Overlay in-game (translates PSP buttons & shows active PC controls; F1 toggles live)",
+             BS_AUTOCHECKBOX, 34, 438, 628, 24, IDC_CHK_CONTROLS_OVERLAY);
 
     // ---- Bottom Action Bar (always visible) ----
-    add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 464, 125, 36, IDC_BTN_SAVE);
-    add_ctrl(app, -1, L"BUTTON", L"Reset Defaults", BS_PUSHBUTTON, 152, 464, 125, 36, IDC_BTN_RESET);
-    add_ctrl(app, -1, L"BUTTON", L"PLAY DRIVER '76", BS_DEFPUSHBUTTON, 494, 462, 190, 40, IDC_BTN_PLAY, 0, app.font_bold);
+    add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 512, 125, 36, IDC_BTN_SAVE);
+    add_ctrl(app, -1, L"BUTTON", L"Reset Defaults", BS_PUSHBUTTON, 152, 512, 125, 36, IDC_BTN_RESET);
+    add_ctrl(app, -1, L"BUTTON", L"PLAY DRIVER '76", BS_DEFPUSHBUTTON, 494, 510, 190, 40, IDC_BTN_PLAY, 0, app.font_bold);
 
     show_tab(app, 0);
 }
@@ -864,10 +1167,110 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             start_verify_copy(*app);
             return 0;
         case IDC_BTN_OPEN_SAVES: {
-            const auto saves = app->paths.bin_dir / "SAVEDATA";
+            const d76::SaveSlot *slot = active_save_slot(*app);
+            const auto saves = slot ? slot->path : (app->paths.bin_dir / "SAVEDATA");
             std::error_code ec;
             std::filesystem::create_directories(saves, ec);
             ShellExecuteW(hwnd, L"open", saves.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+        case IDC_COMBO_SAVE_SLOT: {
+            if (HIWORD(wParam) == CBN_SELCHANGE) {
+                const int sel = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_COMBO_SAVE_SLOT, CB_GETCURSEL, 0, 0));
+                if (sel >= 0 && sel < static_cast<int>(app->save_slots.size())) {
+                    const auto &slot = app->save_slots[static_cast<std::size_t>(sel)];
+                    app->settings.active_save_slot = slot.id;
+                    if (!slot.profile_name.empty()) {
+                        app->settings.profile_name = slot.profile_name;
+                        SetDlgItemTextW(hwnd, IDC_EDIT_PROFILE, utf8_to_wide(slot.profile_name).c_str());
+                    }
+                    update_save_slot_info_ui(*app);
+                    d76::save_launcher_ini(app->paths.launcher_ini, app->settings);
+                }
+            }
+            return 0;
+        }
+        case IDC_BTN_NEW_SAVE: {
+            if (app->busy.load()) return 0;
+            const std::wstring suggested = L"Playthrough " + std::to_wstring(app->save_slots.size() + 1);
+            std::string name;
+            if (!prompt_playthrough_name(*app, L"New Playthrough",
+                                         L"Enter a name for the new save game / playthrough:", suggested, name))
+                return 0;
+            read_settings_from_ui(*app);
+            d76::SaveSlot created;
+            std::string err;
+            if (!d76::create_save_slot(app->paths.bin_dir, name, app->settings.profile_name, created, err)) {
+                MessageBoxW(hwnd, utf8_to_wide(err).c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            app->settings.active_save_slot = created.id;
+            refresh_save_slots_ui(*app, true);
+            d76::save_launcher_ini(app->paths.launcher_ini, app->settings);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL,
+                            (L"Created playthrough \"" + utf8_to_wide(created.display_name) + L"\".").c_str());
+            return 0;
+        }
+        case IDC_BTN_DUP_SAVE: {
+            if (app->busy.load()) return 0;
+            const d76::SaveSlot *cur = active_save_slot(*app);
+            if (!cur) return 0;
+            const std::wstring suggested = utf8_to_wide(cur->display_name + " Copy");
+            std::string name;
+            if (!prompt_playthrough_name(*app, L"Duplicate Playthrough",
+                                         L"Enter a name for the duplicated playthrough:", suggested, name))
+                return 0;
+            d76::SaveSlot created;
+            std::string err;
+            if (!d76::duplicate_save_slot(app->paths.bin_dir, *cur, name, created, err)) {
+                MessageBoxW(hwnd, utf8_to_wide(err).c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            app->settings.active_save_slot = created.id;
+            refresh_save_slots_ui(*app, true);
+            d76::save_launcher_ini(app->paths.launcher_ini, app->settings);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL,
+                            (L"Duplicated playthrough to \"" + utf8_to_wide(created.display_name) + L"\".").c_str());
+            return 0;
+        }
+        case IDC_BTN_DEL_SAVE: {
+            if (app->busy.load()) return 0;
+            const d76::SaveSlot *cur = active_save_slot(*app);
+            if (!cur || cur->is_default) return 0;
+            const std::wstring prompt =
+                L"Permanently delete playthrough \"" + utf8_to_wide(cur->display_name) +
+                L"\" and all save files inside it?\n\nThis cannot be undone.";
+            if (MessageBoxW(hwnd, prompt.c_str(), kAppTitle, MB_YESNO | MB_ICONWARNING) != IDYES)
+                return 0;
+            std::string err;
+            const std::string deleted_name = cur->display_name;
+            if (!d76::delete_save_slot(app->paths.bin_dir, cur->id, err)) {
+                MessageBoxW(hwnd, utf8_to_wide(err).c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            app->settings.active_save_slot.clear();
+            refresh_save_slots_ui(*app, false);
+            d76::save_launcher_ini(app->paths.launcher_ini, app->settings);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL,
+                            (L"Deleted playthrough \"" + utf8_to_wide(deleted_name) + L"\".").c_str());
+            return 0;
+        }
+        case IDC_BTN_VOL_MINUS:
+        case IDC_BTN_VOL_PLUS: {
+            HWND sl = GetDlgItem(hwnd, IDC_SLIDER_VOLUME);
+            const int cur = static_cast<int>(SendMessageW(sl, TBM_GETPOS, 0, 0));
+            const int next = std::clamp(cur + (LOWORD(wParam) == IDC_BTN_VOL_PLUS ? 1 : -1), 0, 100);
+            SendMessageW(sl, TBM_SETPOS, TRUE, next);
+            SetDlgItemTextW(hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(next) + L"%").c_str());
+            return 0;
+        }
+        case IDC_BTN_SENS_MINUS:
+        case IDC_BTN_SENS_PLUS: {
+            HWND sl = GetDlgItem(hwnd, IDC_SLIDER_MOUSE_SENS);
+            const int cur = static_cast<int>(SendMessageW(sl, TBM_GETPOS, 0, 0));
+            const int next = std::clamp(cur + (LOWORD(wParam) == IDC_BTN_SENS_PLUS ? 1 : -1), 1, 30);
+            SendMessageW(sl, TBM_SETPOS, TRUE, next);
+            SetDlgItemTextW(hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(next).c_str());
             return 0;
         }
         case IDC_BTN_RESET_KEYS:
@@ -881,13 +1284,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             save_all_settings(*app);
             SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Settings saved to PSPNative.ini and launcher.ini.");
             return 0;
-        case IDC_BTN_RESET:
+        case IDC_BTN_RESET: {
             app->rebinding_idx = -1;
+            const std::string keep_slot = app->settings.active_save_slot;
+            const std::string keep_iso = app->settings.last_iso_path;
             app->settings = d76::default_settings();
+            app->settings.active_save_slot = keep_slot;
+            app->settings.last_iso_path = keep_iso;
             apply_settings_to_ui(*app);
+            refresh_save_slots_ui(*app, false);
             save_all_settings(*app);
             SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Defaults restored and saved.");
             return 0;
+        }
         case IDC_BTN_PLAY:
             cancel_rebind(*app);
             launch_game_process(*app, true);
@@ -967,6 +1376,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     d76::load_pspnative_ini(app.paths.pspnative_ini, app.settings);
     d76::load_launcher_ini(app.paths.launcher_ini, app.settings);
     app.gpus = enumerate_gpus();
+    app.monitors = enumerate_monitor_labels();
 
     std::string profile_err;
     app.profile_loaded = d76::load_disc_profile(app.paths.profile_json, app.profile, profile_err);
@@ -976,6 +1386,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
 
     // Optional --direct flag skips the launcher UI when the copy is already ready.
     if (lpCmdLine && std::wstring(lpCmdLine).find(L"--direct") != std::wstring::npos && app.disc_status.ready) {
+        app.save_slots = d76::list_save_slots(app.paths.bin_dir, app.settings.profile_name);
         return launch_game_process(app, false) ? 0 : 1;
     }
 
@@ -1008,7 +1419,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     RegisterClassExW(&wc);
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr{0, 0, 700, 518};
+    RECT wr{0, 0, 700, 566};
     AdjustWindowRectEx(&wr, style, FALSE, 0);
 
     app.hwnd = CreateWindowExW(0, kClassName, kAppTitle, style,
@@ -1019,7 +1430,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
 
     // Resize cleanly for current monitor DPI and center on screen.
     const UINT dpi = GetDpiForWindow(app.hwnd);
-    RECT dr{0, 0, MulDiv(700, static_cast<int>(dpi), 96), MulDiv(518, static_cast<int>(dpi), 96)};
+    RECT dr{0, 0, MulDiv(700, static_cast<int>(dpi), 96), MulDiv(566, static_cast<int>(dpi), 96)};
     AdjustWindowRectExForDpi(&dr, style, FALSE, 0, dpi);
     const int win_w = dr.right - dr.left;
     const int win_h = dr.bottom - dr.top;
@@ -1046,6 +1457,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
 
     create_ui(app);
     apply_settings_to_ui(app);
+    refresh_save_slots_ui(app, true);
     refresh_disc_status_ui(app);
 
     ShowWindow(app.hwnd, nCmdShow);

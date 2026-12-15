@@ -16,6 +16,7 @@ struct LauncherSettings {
     std::string upscale_filter = "Bilinear"; // Bilinear | Nearest | FSR | DLSS
     bool vsync = false;
     int adapter = -1;
+    int monitor = -1; // -1 = Primary Monitor, 0..N = specific display index
     bool show_fps = false;
 
     // Rendering
@@ -38,12 +39,14 @@ struct LauncherSettings {
     int mouse_sensitivity = 12;
     bool invert_camera_y = false;
     bool modern_gamepad_triggers = false; // false = Native PSP 1:1 (default), true = RT/LT Gas/Brake
+    bool show_controls_overlay = false;   // On-screen contextual PC controls & PSP prompt translator
     KeyBindings key_bindings = default_key_bindings();
 
     // Launcher-only preferences (saved in launcher.ini)
     std::string language = "en"; // en | es | fr | de | it
     std::string profile_name = "Player";
     std::string last_iso_path;
+    std::string active_save_slot; // "" = Default (SAVEDATA), or folder slug in SAVEDATA_SLOTS
 };
 
 LauncherSettings default_settings();

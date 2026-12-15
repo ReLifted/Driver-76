@@ -10,7 +10,7 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
 
 ## Current Status
 
-- Native Windows GUI Launcher (**`Driver 76 ReLifted.exe`**) with built-in SHA-256 ISO verification and extraction, language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and PC controls reference.
+- Native Windows GUI Launcher (**`Driver 76 ReLifted.exe`**) with built-in SHA-256 ISO verification and extraction, multi-save playthrough manager (`SAVEDATA` + isolated `SAVEDATA_SLOTS`), language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and customizable PC controls.
 - Standalone per-user Windows x64 GUI Installer (**`Driver76-ReLifted-0.1.0-Setup.exe`**) with LZX:21 compression, Start Menu & Desktop shortcuts, Add/Remove Programs integration, and a save-preserving `Uninstall.exe`.
 - Clean portable Windows x64 folder layout (`Driver 76 ReLifted.exe` + `data\`) bundling FFmpeg, SDL3, and MSVC x64 CRT redistributable DLLs — zero `.bat` scripts, Python, or compiler tools required to play.
 - SHA-256 verification of the `ULES-00740` v1.01 image and safe extraction of the 15 disc files plus indexing of `ALL.PSP` (2,638 assets, 52 PMF videos, and 161 ATRAC3 audio tracks).
@@ -78,11 +78,11 @@ All packaging scripts write verified artifacts and `.sha256` checksums into `bui
 
 ## PC Controls (Customizable Keyboard, Mouse, and Gamepad)
 
-All 16 keyboard/mouse actions can be customized directly from the launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`).
+All 16 keyboard/mouse actions can be customized directly from the launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`). You can also enable the **Controls Overlay** option in the Controls tab (or press `F1` in-game) to show contextual PC key hints and live PSP-to-PC button translations in the screen corners for menus, load/save screens, driving, and on-foot play.
 
 ### Keyboard & Mouse (Default Layout)
 - `W` / `S` / `A` / `D`: **Accelerate (2x: Nitro)** / **Brake & Reverse** / **Steer & Move**
-- **Mouse**: **On-foot camera look** (sensitivity and Y-axis inversion configurable in the launcher; note: *Driver '76* has no jump mechanic on PSP)
+- **Mouse**: **Free 360° camera look on foot & in vehicles** (yaw + vertical pitch, automatic cursor lock on click, `Alt+Tab` to unlock; sensitivity and Y-axis inversion configurable in the launcher; note: *Driver '76* has no jump mechanic on PSP)
 - `Space`: **Handbrake** (`Circle`, separated from Horn and camera look)
 - `H`: **Horn** (dedicated horn action, independent of Handbrake)
 - `F`: **Enter / exit vehicle** (`Triangle`)
@@ -97,7 +97,7 @@ All 16 keyboard/mouse actions can be customized directly from the launcher's **C
 
 ### Gamepad — Native PSP Controls (Default, Xbox / PlayStation / Generic via SDL3 & XInput)
 - **Left Stick**: PSP Analog Nub (steer and move)
-- **Right Stick**: Smooth on-foot camera look
+- **Right Stick**: Smooth 360° camera look on foot & in vehicles
 - **D-Pad**: PSP D-Pad (menus, look behind, Thrill Cam, target/weapon switching)
 - **`A` / `Cross (×)`**: PSP **Cross** — Accelerate (double-tap for Nitro) / Confirm in menus
 - **`X` / `Square (□)`**: PSP **Square** — Brake & Reverse / Reload / Profile menu
