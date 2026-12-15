@@ -8,7 +8,7 @@ function(driver76_profile)
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}"
         "${src}/driver76.inl" "${src}/psmf.inl" "${src}/movies.inl" "${src}/audio.inl"
-        "${src}/profile_name.inl" "${src}/vblank.inl")
+        "${src}/profile_name.inl" "${src}/vblank.inl" "${src}/savedata.inl")
     file(READ "${original}" host)
     file(READ "${src}/driver76.inl" driver)
     file(READ "${src}/psmf.inl" psmf)
@@ -147,6 +147,28 @@ function(driver76_profile)
     endif()
     file(READ "${src}/vblank.inl" vblank_present)
     string(REPLACE "${present_anchor}" "void report_vblank_timing() {\n    ${vblank_diagnostics}}\n\n${vblank_present}\n${present_anchor}" host "${host}")
+    # Savedata robustness: atomic writes (temp file + rename) so a crash during
+    # autosave can never truncate/corrupt an existing profile, real timestamps
+    # + empty-directory filtering in LIST (11), saveNameList fallback in
+    # LISTLOAD/LISTSAVE/LISTDELETE/DELETE (4/5/6/7), and DELETE (7) handling.
+    set(wgf_anchor "    std::filesystem::create_directories(path.parent_path());\n    std::ofstream output(path, std::ios::binary | std::ios::trunc);\n    if (!output) return false;\n    std::vector<std::uint8_t> data(size);\n    for (std::uint32_t index = 0u; index < size; ++index)\n        data[index] = runtime.memory().load8(buffer + index);\n    output.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));\n    return output.good();")
+    string(FIND "${host}" "${wgf_anchor}" wgf_pos)
+    if(wgf_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find write_guest_file in PSPRecomp host")
+    endif()
+    string(REPLACE "${wgf_anchor}"
+        "    std::error_code ec;\n    std::filesystem::create_directories(path.parent_path(), ec);\n    auto tmp_path = path;\n    tmp_path += \".tmp\";\n    std::vector<std::uint8_t> data(size);\n    for (std::uint32_t index = 0u; index < size; ++index)\n        data[index] = runtime.memory().load8(buffer + index);\n    {\n        std::ofstream output(tmp_path, std::ios::binary | std::ios::trunc);\n        if (!output) return false;\n        output.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));\n        output.flush();\n        if (!output.good()) {\n            output.close();\n            std::filesystem::remove(tmp_path, ec);\n            return false;\n        }\n    }\n    std::filesystem::rename(tmp_path, path, ec);\n    if (ec) {\n        std::filesystem::remove(tmp_path, ec);\n        return false;\n    }\n    return true;"
+        host "${host}")
+    set(sd_anchor "    const auto directory = savedata_directory(runtime, parameter_address);\n    const auto data_path = directory / file_name;")
+    string(FIND "${host}" "${sd_anchor}" sd_pos)
+    if(sd_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find execute_savedata_operation directory lookup in PSPRecomp host")
+    endif()
+    file(READ "${src}/savedata.inl" savedata_inl)
+    string(REPLACE "${sd_anchor}" "${savedata_inl}\n${sd_anchor}" host "${host}")
+    string(REPLACE "    case 9u: // AUTODELETE\n    case 10u: // DELETE"
+                   "    case 6u: // LISTDELETE\n    case 7u: // DELETE\n    case 9u: // AUTODELETE\n    case 10u: // DELETE" host "${host}")
+
     # Include texture matrix commands 0x40..0x41 in transform updates (upstream stops at 0x3F).
     string(REPLACE "if (command >= 0x2Au && command <= 0x3Fu)\n            update_ge_transform_state(ge_state.transform, command, data);"
                    "if (command >= 0x2Au && command <= 0x41u)\n            update_ge_transform_state(ge_state.transform, command, data);" host "${host}")
