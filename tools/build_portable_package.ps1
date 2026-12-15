@@ -125,6 +125,13 @@ if (Test-Path -LiteralPath $stagedProperShaders) {
     $psText = $psText -replace '(?m)^Enabled=true\b', 'Enabled=false'
     [System.IO.File]::WriteAllText($stagedProperShaders, $psText, [System.Text.UTF8Encoding]::new($false))
 }
+# Enable 16x anisotropic filtering by default so road and world mipmaps stay crisp at grazing angles.
+$stagedIni = Join-Path $dataDir 'PSPNative.ini'
+if (Test-Path -LiteralPath $stagedIni) {
+    $iniText = Get-Content -LiteralPath $stagedIni -Raw
+    $iniText = $iniText -replace '(?m)^AnisotropicFiltering=1\b', 'AnisotropicFiltering=16'
+    [System.IO.File]::WriteAllText($stagedIni, $iniText, [System.Text.UTF8Encoding]::new($false))
+}
 
 # 3. Bundle MSVC x64 CRT redistributable DLLs inside data\ so driver76.exe runs on clean Windows PCs.
 $crtDir = Find-MsvcCrtRedistDir

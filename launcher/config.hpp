@@ -23,7 +23,7 @@ struct LauncherSettings {
     int internal_height = 1080;
     int msaa = 1;
     bool smaa = false;
-    int anisotropic_filtering = 1;
+    int anisotropic_filtering = 16;
 
     // Timing
     int frame_rate = 60;
