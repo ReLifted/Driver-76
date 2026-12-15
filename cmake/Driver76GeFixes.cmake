@@ -1,0 +1,271 @@
+# Driver '76 ReLifted GE & DX12 rendering fixes applied at configure time without
+# modifying the pinned .local/PSPRecomp checkout.
+function(driver76_apply_ge_fixes sources_var)
+    set(sources "${${sources_var}}")
+    set(host_dir "${CMAKE_SOURCE_DIR}/host")
+
+    # 1. Extend GeGpuDrawDescriptor with PSP hardware stencil state.
+    set(orig_hdr "${host_dir}/ge_gpu_backend.hpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_hdr}")
+    file(READ "${orig_hdr}" hdr_src)
+    set(hdr_anchor "    bool clear_depth{};")
+    string(FIND "${hdr_src}" "${hdr_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find clear_depth in ge_gpu_backend.hpp")
+    endif()
+    string(REPLACE "${hdr_anchor}"
+        "${hdr_anchor}\n    bool stencil_test_enabled{};\n    std::uint32_t stencil_function{};\n    std::uint32_t stencil_reference{};\n    std::uint32_t stencil_mask{};\n    std::uint32_t stencil_sfail{};\n    std::uint32_t stencil_zfail{};\n    std::uint32_t stencil_zpass{};"
+        hdr_src "${hdr_src}")
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/ge_gpu_backend.hpp" CONTENT "${hdr_src}" @ONLY)
+
+    # 2. Patch ge_renderer.cpp to decode GE stencil commands (0x24, 0xDC, 0xDD)
+    #    and propagate clear-alpha stencil clears.
+    set(orig_ge "${host_dir}/ge_renderer.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ge}")
+    file(READ "${orig_ge}" ge_src)
+
+    set(eff_anchor "    draw.color_write_mask =\n        (draw.clear_color ? 0x00000000u : 0x00FFFFFFu) |\n        (draw.clear_alpha ? 0x00000000u : 0xFF000000u);")
+    string(FIND "${ge_src}" "${eff_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find gpu_effective_draw_descriptor in ge_renderer.cpp")
+    endif()
+    string(REPLACE "${eff_anchor}"
+        "${eff_anchor}\n    draw.stencil_test_enabled = draw.clear_alpha;\n    if (draw.clear_alpha) {\n        draw.stencil_function = 1u;\n        draw.stencil_mask = 0xFFu;\n        draw.stencil_sfail = 2u;\n        draw.stencil_zfail = 2u;\n        draw.stencil_zpass = 2u;\n    }"
+        ge_src "${ge_src}")
+
+    set(rect_anchor "    const GeGpuDrawDescriptor effective_draw = gpu_effective_draw_descriptor(draw);\n    const bool sampled_texture_ready = effective_draw.texture_enabled &&\n        ge_gpu_backend_texture_available(effective_draw);\n\n    Color color = b.color;")
+    string(FIND "${ge_src}" "${rect_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find accumulate_gpu_rectangle anchor in ge_renderer.cpp")
+    endif()
+    string(REPLACE "${rect_anchor}"
+        "    GeGpuDrawDescriptor effective_draw = gpu_effective_draw_descriptor(draw);\n    if (effective_draw.clear_mode && effective_draw.clear_alpha)\n        effective_draw.stencil_reference = b.color.a;\n    const bool sampled_texture_ready = effective_draw.texture_enabled &&\n        ge_gpu_backend_texture_available(effective_draw);\n\n    Color color = b.color;"
+        ge_src "${ge_src}")
+
+    set(alpha_anchor "            gpu_draw.alpha_mask = (alpha_test >> 16u) & 0xFFu;")
+    string(FIND "${ge_src}" "${alpha_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find alpha_mask decode in ge_renderer.cpp")
+    endif()
+    string(REPLACE "${alpha_anchor}"
+        "${alpha_anchor}\n            const std::uint32_t stencil_test = data24(commands[0xDCu]);\n            const std::uint32_t stencil_op = data24(commands[0xDDu]);\n            gpu_draw.stencil_test_enabled = (data24(commands[0x24u]) & 1u) != 0u;\n            gpu_draw.stencil_function = stencil_test & 7u;\n            gpu_draw.stencil_reference = (stencil_test >> 8u) & 0xFFu;\n            gpu_draw.stencil_mask = (stencil_test >> 16u) & 0xFFu;\n            gpu_draw.stencil_sfail = stencil_op & 7u;\n            gpu_draw.stencil_zfail = (stencil_op >> 8u) & 7u;\n            gpu_draw.stencil_zpass = (stencil_op >> 16u) & 7u;"
+        ge_src "${ge_src}")
+
+    # PSP GE hardware guard-band range culling on CPU triangle path: reject
+    # triangles with any in-front vertex outside the 12.4 fixed-point [0, 4096)
+    # drawing space before XY clipping can stretch sentinel strip-break vertices.
+    set(cpu_clip_anchor "    const bool depth_clip_enabled = (data24(commands[0x1Cu]) & 1u) != 0u;\n    // Same reason as the scratch inside clip_triangle: a plain local would")
+    string(FIND "${ge_src}" "${cpu_clip_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find cpu_clip_anchor in ge_renderer.cpp")
+    endif()
+    string(REPLACE "${cpu_clip_anchor}"
+        "    const bool depth_clip_enabled = (data24(commands[0x1Cu]) & 1u) != 0u;\n    {\n        const float scale_x = decode_float24(data24(commands[0x42u]));\n        const float scale_y = decode_float24(data24(commands[0x43u]));\n        const float center_x = decode_float24(data24(commands[0x45u]));\n        const float center_y = decode_float24(data24(commands[0x46u]));\n        const auto outside_guardband = [&](const Vertex &v) noexcept -> bool {\n            if (!std::isfinite(v.w) || v.w <= 1.0e-12f) return false;\n            if (depth_clip_enabled && (v.z < -v.w || v.z > v.w)) return false;\n            const float inv_w = 1.0f / v.w;\n            const float raw_x = v.x * inv_w * scale_x + center_x;\n            const float raw_y = v.y * inv_w * scale_y + center_y;\n            return !std::isfinite(raw_x) || !std::isfinite(raw_y) ||\n                   raw_x < 0.0f || raw_x >= 4096.0f ||\n                   raw_y < 0.0f || raw_y >= 4096.0f;\n        };\n        if (outside_guardband(a) || outside_guardband(b) || outside_guardband(c)) return;\n    }\n    // Same reason as the scratch inside clip_triangle: a plain local would"
+        ge_src "${ge_src}")
+
+    set(adapted_ge "${CMAKE_BINARY_DIR}/driver76_ge_renderer.cpp")
+    file(CONFIGURE OUTPUT "${adapted_ge}" CONTENT "${ge_src}" @ONLY)
+    list(REMOVE_ITEM sources "${orig_ge}")
+    list(APPEND sources "${adapted_ge}")
+
+    # 3. Patch ge_gpu_backend_dx12.cpp:
+    #    - Always allocate a depth-stencil format with an 8-bit stencil plane (D24S8 / D32FS8)
+    #    - Full hardware stencil test & ops + OMSetStencilRef + DSV stencil clear
+    #    - PSP double-alpha blend factors (GU_DOUBLE_SRC_ALPHA / 1-2*SrcAlpha)
+    #    - Preserve smooth fragment alpha before D3D12 hardware blending on GU_PSM_5551 targets
+    set(orig_dx12 "${host_dir}/ge_gpu_backend_dx12.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_dx12}")
+    file(READ "${orig_dx12}" dx12_src)
+
+    set(pix_anchor "    out.framebuffer_format = draw.framebuffer_format & 3u;")
+    string(FIND "${dx12_src}" "${pix_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find framebuffer_format in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${pix_anchor}"
+        "    const std::uint32_t bsrc = draw.blend_source_factor & 0xFu;\n    const std::uint32_t bdst = draw.blend_dest_factor & 0xFu;\n    const bool double_blend_alpha = draw.blend_enabled && !draw.clear_mode &&\n        (bsrc == 6u || bsrc == 7u || bdst == 6u || bdst == 7u);\n    out.framebuffer_format = (draw.framebuffer_format & 3u) | (double_blend_alpha ? 0x10u : 0u);"
+        dx12_src "${dx12_src}")
+
+    set(dfmt_anchor "DXGI_FORMAT requested_depth_format(std::uint32_t bits) noexcept {\n    if (bits <= 16u) return DXGI_FORMAT_D16_UNORM;\n    if (bits <= 24u) return DXGI_FORMAT_D24_UNORM_S8_UINT;\n    return DXGI_FORMAT_D32_FLOAT;\n}")
+    string(FIND "${dx12_src}" "${dfmt_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find requested_depth_format in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${dfmt_anchor}"
+        "bool depth_format_has_stencil(DXGI_FORMAT format) noexcept {\n    return format == DXGI_FORMAT_D24_UNORM_S8_UINT || format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;\n}\n\nDXGI_FORMAT requested_depth_format(std::uint32_t bits) noexcept {\n    if (bits <= 24u) return DXGI_FORMAT_D24_UNORM_S8_UINT;\n    return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;\n}"
+        dx12_src "${dx12_src}")
+
+    set(dfallback_anchor "    if (!format_supports_depth(s.device.Get(), s.depth_format)) {\n        s.depth_format = DXGI_FORMAT_D32_FLOAT;\n        s.depth_bits = 32u;\n    }")
+    string(FIND "${dx12_src}" "${dfallback_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find depth format fallback in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${dfallback_anchor}"
+        "    if (!format_supports_depth(s.device.Get(), s.depth_format)) {\n        if (format_supports_depth(s.device.Get(), DXGI_FORMAT_D24_UNORM_S8_UINT)) {\n            s.depth_format = DXGI_FORMAT_D24_UNORM_S8_UINT;\n            s.depth_bits = 24u;\n        } else {\n            s.depth_format = DXGI_FORMAT_D32_FLOAT;\n            s.depth_bits = 32u;\n        }\n    }"
+        dx12_src "${dx12_src}")
+
+    set(pkey_anchor "    key |= static_cast<std::uint64_t>(color_write_mask(draw) & 0xFu) << 8u;\n    return key;")
+    string(FIND "${dx12_src}" "${pkey_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find pipeline_key end in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${pkey_anchor}"
+        "    key |= static_cast<std::uint64_t>(color_write_mask(draw) & 0xFu) << 8u;\n    if (draw.stencil_test_enabled) {\n        const std::uint32_t swm = (~(draw.color_write_mask >> 24u)) & 0xFFu;\n        key |= (std::uint64_t{1} << 27u) |\n               (static_cast<std::uint64_t>(draw.stencil_function & 7u) << 28u) |\n               (static_cast<std::uint64_t>(draw.stencil_sfail & 7u) << 31u) |\n               (static_cast<std::uint64_t>(draw.stencil_zfail & 7u) << 34u) |\n               (static_cast<std::uint64_t>(draw.stencil_zpass & 7u) << 37u) |\n               (static_cast<std::uint64_t>(draw.stencil_mask & 0xFFu) << 40u) |\n               (static_cast<std::uint64_t>(swm) << 48u);\n    }\n    return key;"
+        dx12_src "${dx12_src}")
+
+    set(merge_anchor "    if (pipeline_key(a.draw) != pipeline_key(b.draw)) return false;")
+    string(FIND "${dx12_src}" "${merge_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find adjacent_batch_merge_compatible pipeline_key check")
+    endif()
+    string(REPLACE "${merge_anchor}"
+        "${merge_anchor}\n    if (a.draw.stencil_test_enabled != b.draw.stencil_test_enabled) return false;\n    if (a.draw.stencil_test_enabled && (a.draw.stencil_reference & 0xFFu) != (b.draw.stencil_reference & 0xFFu)) return false;"
+        dx12_src "${dx12_src}")
+
+    # Do not quantize alpha to 1-bit before D3D12 hardware blending on GU_PSM_5551 targets;
+    # apply PSP double-alpha (2*SrcAlpha) after AlphaTest when blend factors 6/7 are active.
+    set(quant_anchor "    } else if ((format & 3u) == 1u) { // GU_PSM_5551\n        color.rgb = float3(Quantize(color.r,31.0), Quantize(color.g,31.0), Quantize(color.b,31.0));\n        color.a = color.a >= 0.5 ? 1.0 : 0.0;\n    }")
+    string(FIND "${dx12_src}" "${quant_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find GU_PSM_5551 QuantizeFramebuffer in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${quant_anchor}"
+        "    } else if ((format & 3u) == 1u) { // GU_PSM_5551\n        color.rgb = float3(Quantize(color.r,31.0), Quantize(color.g,31.0), Quantize(color.b,31.0));\n    }"
+        dx12_src "${dx12_src}")
+
+    set(ps_ret_anchor "    return QuantizeFramebuffer(color, FramebufferFormat);")
+    string(FIND "${dx12_src}" "${ps_ret_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find PSMain return in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${ps_ret_anchor}"
+        "    if ((FramebufferFormat & 0x10u) != 0u) color.a = saturate(color.a * 2.0);\n    return QuantizeFramebuffer(color, FramebufferFormat);"
+        dx12_src "${dx12_src}")
+
+    set(pso_stencil_anchor "    pso.DepthStencilState.DepthFunc = draw.depth_test_enabled\n        ? depth_compare(draw.depth_function) : D3D12_COMPARISON_FUNC_ALWAYS;\n    pso.DepthStencilState.StencilEnable = FALSE;")
+    string(FIND "${dx12_src}" "${pso_stencil_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find StencilEnable in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${pso_stencil_anchor}"
+        "    pso.DepthStencilState.DepthFunc = draw.depth_test_enabled\n        ? depth_compare(draw.depth_function) : D3D12_COMPARISON_FUNC_ALWAYS;\n    const auto psp_stencil_op = [](std::uint32_t op) noexcept -> D3D12_STENCIL_OP {\n        switch (op & 7u) {\n        case 0u: return D3D12_STENCIL_OP_KEEP;\n        case 1u: return D3D12_STENCIL_OP_ZERO;\n        case 2u: return D3D12_STENCIL_OP_REPLACE;\n        case 3u: return D3D12_STENCIL_OP_INVERT;\n        case 4u: return D3D12_STENCIL_OP_INCR_SAT;\n        case 5u: return D3D12_STENCIL_OP_DECR_SAT;\n        default: return D3D12_STENCIL_OP_KEEP;\n        }\n    };\n    if (draw.stencil_test_enabled && depth_format_has_stencil(s.depth_format)) {\n        pso.DepthStencilState.StencilEnable = TRUE;\n        pso.DepthStencilState.StencilReadMask = static_cast<UINT8>(draw.stencil_mask & 0xFFu);\n        pso.DepthStencilState.StencilWriteMask = static_cast<UINT8>((~(draw.color_write_mask >> 24u)) & 0xFFu);\n        D3D12_DEPTH_STENCILOP_DESC st_op{};\n        st_op.StencilFailOp = psp_stencil_op(draw.stencil_sfail);\n        st_op.StencilDepthFailOp = psp_stencil_op(draw.stencil_zfail);\n        st_op.StencilPassOp = psp_stencil_op(draw.stencil_zpass);\n        st_op.StencilFunc = depth_compare(draw.stencil_function);\n        pso.DepthStencilState.FrontFace = st_op;\n        pso.DepthStencilState.BackFace = st_op;\n    } else {\n        pso.DepthStencilState.StencilEnable = FALSE;\n    }"
+        dx12_src "${dx12_src}")
+
+    set(dsv_clear_anchor "                s.list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0u, 0u, nullptr);")
+    string(FIND "${dx12_src}" "${dsv_clear_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find ClearDepthStencilView in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${dsv_clear_anchor}"
+        "                const D3D12_CLEAR_FLAGS dsv_flags = depth_format_has_stencil(s.depth_format)\n                    ? (D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL) : D3D12_CLEAR_FLAG_DEPTH;\n                s.list->ClearDepthStencilView(dsv, dsv_flags, 0.0f, 0u, 0u, nullptr);"
+        dx12_src "${dx12_src}")
+
+    set(blend_var_anchor "        const std::size_t batch_variant = blend_variant(batch.draw);")
+    string(FIND "${dx12_src}" "${blend_var_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find batch_variant draw submit anchor in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${blend_var_anchor}"
+        "        if (batch.draw.stencil_test_enabled && depth_format_has_stencil(s.depth_format)) {\n            s.list->OMSetStencilRef(batch.draw.stencil_reference & 0xFFu);\n        }\n${blend_var_anchor}"
+        dx12_src "${dx12_src}")
+
+    # PSP GE hardware 4096x4096 guard-band range culling in DX12 VSMain,
+    # VSMainPacked0115, make_transform_constants, and model_to_d3d.
+    set(vs_main_anchor "        float clipW = dot(TransformRow3, p);\n        if (abs(clipW) < 1.0e-12) clipW = 1.0;\n        float clipZ = dot(TransformRow2, p);\n        if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n        o.position = float4(dot(TransformRow0, p), dot(TransformRow1, p), clipZ, clipW);")
+    string(FIND "${dx12_src}" "${vs_main_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find VSMain transform block in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${vs_main_anchor}"
+        "        float clipW = dot(TransformRow3, p);\n        if (abs(clipW) < 1.0e-12) clipW = 1.0;\n        float rawClipZ = dot(TransformRow2, p);\n        float clipZ = rawClipZ;\n        if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n        float clipX = dot(TransformRow0, p);\n        float clipY = dot(TransformRow1, p);\n        bool zInside = (TransformControl.y == 0u) || (rawClipZ >= 0.0 && rawClipZ <= clipW);\n        if (clipW > 0.0 && zInside) {\n            float invW = 1.0 / clipW;\n            float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n            float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n            float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n            float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n            if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n                float qnan = asfloat(0x7FC00000u);\n                o.position = float4(qnan, qnan, qnan, qnan);\n                o.color = float4(0.0, 0.0, 0.0, 0.0);\n                o.uv = float2(0.0, 0.0);\n                o.q = 1.0;\n                o.fogFactor = 0.0;\n                return o;\n            }\n        }\n        o.position = float4(clipX, clipY, clipZ, clipW);"
+        dx12_src "${dx12_src}")
+
+    set(vs_0115_anchor "    float clipW = dot(TransformRow3, p);\n    if (abs(clipW) < 1.0e-12) clipW = 1.0;\n    float clipZ = dot(TransformRow2, p);\n    if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n    o.position = float4(dot(TransformRow0, p), dot(TransformRow1, p), clipZ, clipW);")
+    string(FIND "${dx12_src}" "${vs_0115_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find VSMainPacked0115 transform block in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${vs_0115_anchor}"
+        "    float clipW = dot(TransformRow3, p);\n    if (abs(clipW) < 1.0e-12) clipW = 1.0;\n    float rawClipZ = dot(TransformRow2, p);\n    float clipZ = rawClipZ;\n    if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n    float clipX = dot(TransformRow0, p);\n    float clipY = dot(TransformRow1, p);\n    bool zInside = (TransformControl.y == 0u) || (rawClipZ >= 0.0 && rawClipZ <= clipW);\n    if (clipW > 0.0 && zInside) {\n        float invW = 1.0 / clipW;\n        float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n        float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n        float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n        float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n        if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n            float qnan = asfloat(0x7FC00000u);\n            o.position = float4(qnan, qnan, qnan, qnan);\n            o.color = float4(0.0, 0.0, 0.0, 0.0);\n            o.uv = float2(0.0, 0.0);\n            o.q = 1.0;\n            o.fogFactor = 0.0;\n            return o;\n        }\n    }\n    o.position = float4(clipX, clipY, clipZ, clipW);"
+        dx12_src "${dx12_src}")
+
+    set(tf_const_anchor "    constants.fog = {hw.fog_end, hw.fog_slope, 0.0f, 0.0f};\n    constants.control = {1u, hw.depth_clip_enabled ? 1u : 0u,\n                         hw.vertex_color_affine ? 1u : 0u, 0u};")
+    string(FIND "${dx12_src}" "${tf_const_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find make_transform_constants fog/control anchor in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${tf_const_anchor}"
+        "    constants.fog = {hw.fog_end, hw.fog_slope,\n                     static_cast<float>(logical_width) * 0.5f,\n                     static_cast<float>(logical_height) * 0.5f};\n    const std::uint32_t off_x_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_x * 16.0f, 0.0f, 65535.0f));\n    const std::uint32_t off_y_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_y * 16.0f, 0.0f, 65535.0f));\n    constants.control = {1u, hw.depth_clip_enabled ? 1u : 0u,\n                         hw.vertex_color_affine ? 1u : 0u,\n                         (off_x_fp & 0xFFFFu) | ((off_y_fp & 0xFFFFu) << 16u)};"
+        dx12_src "${dx12_src}")
+
+    set(m2d_anchor "    source.z = cz * z_a + cw * z_b;\n    source.w = cw;\n    if (!t.depth_clip_enabled)\n        source.z = std::clamp(source.z, 0.0f, cw);")
+    string(FIND "${dx12_src}" "${m2d_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find model_to_d3d anchor in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${m2d_anchor}"
+        "    const float raw_clip_z = cz * z_a + cw * z_b;\n    source.z = raw_clip_z;\n    source.w = cw;\n    if (!t.depth_clip_enabled)\n        source.z = std::clamp(source.z, 0.0f, cw);\n    const bool z_inside = !t.depth_clip_enabled || (raw_clip_z >= 0.0f && raw_clip_z <= cw);\n    if (cw > 0.0f && z_inside) {\n        const float inv_w = 1.0f / cw;\n        const float raw_x = cx * inv_w * t.viewport_scale_x + t.viewport_center_x;\n        const float raw_y = cy * inv_w * t.viewport_scale_y + t.viewport_center_y;\n        if (!std::isfinite(raw_x) || !std::isfinite(raw_y) ||\n            raw_x < 0.0f || raw_x >= 4096.0f || raw_y < 0.0f || raw_y >= 4096.0f) {\n            const float qnan = std::numeric_limits<float>::quiet_NaN();\n            source.x = qnan; source.y = qnan; source.z = qnan; source.w = qnan;\n        }\n    }"
+        dx12_src "${dx12_src}")
+
+    set(adapted_dx12 "${CMAKE_BINARY_DIR}/driver76_ge_gpu_backend_dx12.cpp")
+    file(CONFIGURE OUTPUT "${adapted_dx12}" CONTENT "${dx12_src}" @ONLY)
+    list(REMOVE_ITEM sources "${orig_dx12}")
+    list(APPEND sources "${adapted_dx12}")
+
+    # 3b. Patch audio_output.cpp so a channel submitting a future-scheduled buffer
+    #     (start_us > virtual_time_us) never seals the mixer ring ahead of other
+    #     PSP channels still submitting for [virtual_time_us, start_us].
+    set(orig_audio "${host_dir}/audio_output.cpp")
+    if(orig_audio IN_LIST sources)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_audio}")
+        file(READ "${orig_audio}" audio_src)
+        set(as_anchor "    std::uint64_t guest_anchor_us{};\n    bool timeline_anchored{};")
+        set(sub_adv1 "    advance_locked(state, guest_time_us);\n\n    ChannelStream &stream = state.channels[channel];")
+        set(sub_adv2 "    stream.last_guest_time_us = guest_time_us;\n    // A submission can make enough older samples complete to fill another\n    // device block, so try once more after mixing it.\n    advance_locked(state, guest_time_us);")
+        set(adv_fn "void audio_output_advance(std::uint64_t guest_time_us) {\n    if (!audio_output_enabled()) return;\n    AudioState &state = audio_state();\n    std::lock_guard<std::mutex> guard(state.mutex);\n    if (!state.opened) return;\n    advance_locked(state, guest_time_us);")
+        set(shut_anchor "    state.timeline_anchored = false;")
+        foreach(needle IN ITEMS "${as_anchor}" "${sub_adv1}" "${sub_adv2}" "${adv_fn}" "${shut_anchor}")
+            string(FIND "${audio_src}" "${needle}" pos)
+            if(pos EQUAL -1)
+                message(FATAL_ERROR "Cannot find audio_output.cpp anchor: ${needle}")
+            endif()
+        endforeach()
+        string(REPLACE "${as_anchor}"
+            "${as_anchor}\n    std::uint64_t last_advance_guest_us{};\n    bool has_advance{};"
+            audio_src "${audio_src}")
+        string(REPLACE "${sub_adv1}"
+            "    const std::uint64_t advance_us = state.has_advance\n        ? std::min(guest_time_us, state.last_advance_guest_us) : guest_time_us;\n    advance_locked(state, advance_us);\n\n    ChannelStream &stream = state.channels[channel];"
+            audio_src "${audio_src}")
+        string(REPLACE "${sub_adv2}"
+            "    stream.last_guest_time_us = guest_time_us;\n    // A submission can make enough older samples complete to fill another\n    // device block, so try once more after mixing it.\n    advance_locked(state, advance_us);"
+            audio_src "${audio_src}")
+        string(REPLACE "${adv_fn}"
+            "void audio_output_advance(std::uint64_t guest_time_us) {\n    if (!audio_output_enabled()) return;\n    AudioState &state = audio_state();\n    std::lock_guard<std::mutex> guard(state.mutex);\n    state.last_advance_guest_us = state.has_advance\n        ? std::max(state.last_advance_guest_us, guest_time_us) : guest_time_us;\n    state.has_advance = true;\n    if (!state.opened) return;\n    advance_locked(state, guest_time_us);"
+            audio_src "${audio_src}")
+        string(REPLACE "${shut_anchor}"
+            "${shut_anchor}\n    state.last_advance_guest_us = 0u;\n    state.has_advance = false;"
+            audio_src "${audio_src}")
+        set(adapted_audio "${CMAKE_BINARY_DIR}/driver76_audio_output.cpp")
+        file(CONFIGURE OUTPUT "${adapted_audio}" CONTENT "${audio_src}" @ONLY)
+        list(REMOVE_ITEM sources "${orig_audio}")
+        list(APPEND sources "${adapted_audio}")
+    endif()
+
+    # 4. Recompile other host TUs that hold GeGpuDrawDescriptor by value against
+    #    the adapted header in CMAKE_BINARY_DIR so struct layouts match 100%.
+    foreach(tu IN ITEMS vcs_fps_overlay.cpp vcs_project2dfx.cpp)
+        set(orig_tu "${host_dir}/${tu}")
+        if(orig_tu IN_LIST sources)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_tu}")
+            file(READ "${orig_tu}" tu_src)
+            set(adapted_tu "${CMAKE_BINARY_DIR}/driver76_${tu}")
+            file(CONFIGURE OUTPUT "${adapted_tu}" CONTENT "${tu_src}" @ONLY)
+            list(REMOVE_ITEM sources "${orig_tu}")
+            list(APPEND sources "${adapted_tu}")
+        endif()
+    endforeach()
+
+    # Ensure adapted files in CMAKE_BINARY_DIR still find original host/ headers.
+    target_include_directories(PSPNative PRIVATE "${CMAKE_BINARY_DIR}" "${host_dir}")
+    set(${sources_var} "${sources}" PARENT_SCOPE)
+endfunction()

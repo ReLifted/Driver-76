@@ -89,15 +89,27 @@ function(driver76_profile)
     set(synth_sig "bool fire_synthetic_vblank(psprecomp::AllegrexContext &ctx) {")
     set(synth_call "if (fire_synthetic_vblank(ctx)) return true;")
     set(synth_inc "next_synthetic_vblank_us = (virtual_time_us / period + 1u) * period;\n    ++display_vblank_index;")
-    foreach(needle IN ITEMS "${synth_sig}" "${synth_call}" "${synth_inc}")
+    set(synth_push "async_return_frames[thread_table.current_uid].push_back(\n        AsyncReturnFrame{AsyncReturnKind::SubInterrupt, make_wait_context(ctx)});")
+    set(delay_end "    if (!activate_next_thread(ctx, \"delay\")) {\n        runtime.stop(\"PSP scheduler deadlock while delaying thread\");\n        return false;\n    }\n    return true;")
+    foreach(needle IN ITEMS "${synth_sig}" "${synth_call}" "${synth_inc}" "${synth_push}" "${delay_end}")
         string(FIND "${host}" "${needle}" pos)
         if(pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find synthetic VBlank hook in PSPRecomp host")
+            message(FATAL_ERROR "Cannot find synthetic VBlank hook in PSPRecomp host: ${needle}")
         endif()
     endforeach()
-    string(REPLACE "${synth_sig}" "bool fire_synthetic_vblank(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {" host "${host}")
-    string(REPLACE "${synth_call}" "if (fire_synthetic_vblank(runtime, ctx)) return true;" host "${host}")
+    string(REPLACE "${synth_sig}" "bool fire_synthetic_vblank(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx, bool ctx_is_resumed = false) {" host "${host}")
+    string(REPLACE "${synth_push}" "async_return_frames[thread_table.current_uid].push_back(\n        AsyncReturnFrame{AsyncReturnKind::SubInterrupt, ctx_is_resumed ? ctx : make_wait_context(ctx)});" host "${host}")
+    # Do not abort delay_current_thread when a synthetic VBlank is due: put the
+    # calling thread into Delayed state first so blocking audio/sleep calls keep
+    # their exact return value and wake time, then fire VBlank on the active thread.
+    string(REPLACE "    ${synth_call}\n" "" host "${host}")
+    string(REPLACE "${delay_end}" "    if (!activate_next_thread(ctx, \"delay\")) {\n        runtime.stop(\"PSP scheduler deadlock while delaying thread\");\n        return false;\n    }\n    (void)fire_synthetic_vblank(runtime, ctx, true);\n    return true;" host "${host}")
     string(REPLACE "${synth_inc}" "${synth_inc}\n    if (!present_vblank_frame(rt, ctx)) return true;" host "${host}")
+    # Keep the audio mixer's virtual clock current before submitting future-scheduled buffers.
+    string(REPLACE "vcs::audio_output_submit(pcm, state.sample_count, channels == 2u, left, right,"
+                   "vcs::audio_output_advance(virtual_time_us);\n            vcs::audio_output_submit(pcm, state.sample_count, channels == 2u, left, right," host "${host}")
+    string(REPLACE "vcs::audio_output_submit(pcm, state.sample_count, true,"
+                   "vcs::audio_output_advance(virtual_time_us);\n                vcs::audio_output_submit(pcm, state.sample_count, true," host "${host}")
     set(present_start "const FramebufferDescription displayed{")
     set(present_end "const std::uint64_t period = virtual_vblank_period_us();\n        const std::uint32_t delay")
     string(FIND "${host}" "${present_start}" pfirst)
@@ -115,6 +127,17 @@ function(driver76_profile)
     endif()
     file(READ "${src}/vblank.inl" vblank_present)
     string(REPLACE "${present_anchor}" "${vblank_present}\n${present_anchor}" host "${host}")
+    # Include texture matrix commands 0x40..0x41 in transform updates (upstream stops at 0x3F).
+    string(REPLACE "if (command >= 0x2Au && command <= 0x3Fu)\n            update_ge_transform_state(ge_state.transform, command, data);"
+                   "if (command >= 0x2Au && command <= 0x41u)\n            update_ge_transform_state(ge_state.transform, command, data);" host "${host}")
+    # Include stencil commands (0x24, 0xDC, 0xDD) in GPU draw state revision tracking.
+    string(REPLACE "case 0x21u: case 0x22u: case 0x23u: // blend/alpha/depth enable"
+                   "case 0x21u: case 0x22u: case 0x23u: case 0x24u: // blend/alpha/depth/stencil enable" host "${host}")
+    string(REPLACE "case 0xDBu: case 0xDEu: case 0xDFu:"
+                   "case 0xDBu: case 0xDCu: case 0xDDu: case 0xDEu: case 0xDFu:" host "${host}")
+    # Optional single-vblank diagnostic trigger (zero overhead unless DRIVER76_DUMP_VB1 is set).
+    string(REPLACE "static const bool collect_ge_render_stats =\n                std::getenv(\"PSPRECOMP_GE_RENDER_TRACE\") != nullptr ||\n                std::getenv(\"PSPRECOMP_GE_RENDER_DIAG\") != nullptr;"
+                   "static const std::uint64_t d76_dump_vb1 = parse_environment_u64(\"DRIVER76_DUMP_VB1\", 0u);\n            const bool d76_dump_now = d76_dump_vb1 != 0u && display_vblank_index == d76_dump_vb1;\n            static const bool collect_ge_render_stats_env =\n                std::getenv(\"PSPRECOMP_GE_RENDER_TRACE\") != nullptr ||\n                std::getenv(\"PSPRECOMP_GE_RENDER_DIAG\") != nullptr;\n            const bool collect_ge_render_stats = collect_ge_render_stats_env || d76_dump_now;" host "${host}")
     set(adapted "${CMAKE_BINARY_DIR}/driver76_profile.cpp")
     file(CONFIGURE OUTPUT "${adapted}" CONTENT "${host}" @ONLY)
     get_target_property(sources PSPNative SOURCES)
@@ -171,6 +194,13 @@ function(driver76_profile)
     string(SUBSTRING "${window_src}" 0 ${tfirst} tbefore)
     string(SUBSTRING "${window_src}" ${tend} -1 tafter)
     set(window_src "${tbefore}if (controls.modern_control_scheme) {\n                if (pad.gamepad.right_trigger > 64u) { input.accelerate = true; input.buttons |= kPspCross; }\n                if (pad.gamepad.left_trigger > 64u) { input.brake = true; input.buttons |= kPspSquare; }\n            } else {\n                // Native PSP gamepad layout: L1/L2 -> PSP L, R1/R2 -> PSP R, face buttons 1:1.\n                if (pad.gamepad.left_trigger > 64u) input.buttons |= kPspLTrigger;\n                if (pad.gamepad.right_trigger > 64u) input.buttons |= kPspRTrigger;\n            }${tafter}")
+    set(icon_anchor "    window_class.lpszClassName = L\"PSPNativeDisplay\";")
+    string(FIND "${window_src}" "${icon_anchor}" icon_pos)
+    if(NOT icon_pos EQUAL -1)
+        string(REPLACE "${icon_anchor}"
+            "    window_class.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));\n    window_class.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));\n${icon_anchor}"
+            window_src "${window_src}")
+    endif()
     set(adapted_window "${CMAKE_BINARY_DIR}/driver76_display_window.cpp")
     file(CONFIGURE OUTPUT "${adapted_window}" CONTENT "${window_src}" @ONLY)
     if(NOT orig_window IN_LIST sources)
@@ -178,6 +208,16 @@ function(driver76_profile)
     endif()
     list(REMOVE_ITEM sources "${orig_window}")
     list(APPEND sources "${adapted_window}")
+    if(WIN32)
+        set(runtime_rc "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/driver76.rc")
+        set(runtime_ico "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../assets/driver76.ico")
+        if(EXISTS "${runtime_rc}" AND EXISTS "${runtime_ico}")
+            set_source_files_properties("${runtime_rc}" PROPERTIES OBJECT_DEPENDS "${runtime_ico}")
+            list(APPEND sources "${runtime_rc}")
+        endif()
+    endif()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76GeFixes.cmake")
+    driver76_apply_ge_fixes(sources)
     set_property(TARGET PSPNative PROPERTY SOURCES "${sources}")
 endfunction()
 
