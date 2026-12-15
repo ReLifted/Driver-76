@@ -6,6 +6,25 @@ import driver76 as port
 
 
 class BootTests(unittest.TestCase):
+    def test_register_aliases_keep_reads_and_writes_on_live_context(self):
+        source = (b"namespace psprecomp {\n"
+                  b"    std::uint32_t jump_target = 0u;\n"
+                  b"    ctx.gpr[4] = ctx.gpr[3];\n    call(ctx);\n"
+                  b"    ctx.fpr[0] = std::bit_cast<float>(ctx.gpr[4]);\n"
+                  b"    ctx.gpr[5] = std::bit_cast<std::uint32_t>(ctx.fpr[0]);\n"
+                  b"    if (ctx.fpu_condition()) return;\n")
+        result = port.optimize_register_access(source)
+        self.assertIn(b"d76_gpr = ctx.gpr.data();", result)
+        self.assertIn(b"d76_fpr = ctx.fpr.data();", result)
+        self.assertIn(b"d76_gpr[4] = d76_gpr[3];\n    call(ctx);\n"
+                      b"    d76_fpr[0] = __builtin_bit_cast(float, d76_gpr[4]);\n"
+                      b"    d76_gpr[5] = __builtin_bit_cast(std::uint32_t, d76_fpr[0]);\n"
+                      b"    if (((ctx.fcr31 & 0x800000u) != 0u)) return;", result)
+        self.assertEqual(port.optimize_register_access(result), result)
+        for invalid in (b"", source + source):
+            with self.assertRaises(ValueError):
+                port.optimize_register_access(invalid)
+
     def test_runtime_diagnostic_must_be_explicit(self):
         good = "Functions: 42\nRuntime stopped: VBlank diagnostic stop at 120\n"
         self.assertTrue(port.reached_vblank(good, 4, 120))

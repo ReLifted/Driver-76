@@ -59,6 +59,25 @@ def compile_target(folder, jobs, targets, *options):
         raise RuntimeError(f"Build failed. Check {log}")
 
 
+def optimize_register_access(unit):
+    """Avoid out-of-line calls under /Ob0 for register indexing, bit_cast, and FPU flags."""
+    # Each generated entry holds the same AllegrexContext& across local jumps
+    # and nested calls. Alias the backing arrays, never the register values.
+    anchor = b"    std::uint32_t jump_target = 0u;"
+    if unit.count(anchor) != 1:
+        raise ValueError("Unexpected PSPRecomp unit entry layout")
+    prefix, body = unit.split(anchor)
+    for bank in (b"gpr", b"fpr"):
+        access = b"ctx." + bank + b"["
+        if access in body:
+            prefix += b"    auto *const d76_" + bank + b" = ctx." + bank + b".data();\n"
+            body = body.replace(access, b"d76_" + bank + b"[")
+    body = body.replace(b"std::bit_cast<std::uint32_t>(", b"__builtin_bit_cast(std::uint32_t, ")
+    body = body.replace(b"std::bit_cast<float>(", b"__builtin_bit_cast(float, ")
+    body = body.replace(b"ctx.fpu_condition()", b"((ctx.fcr31 & 0x800000u) != 0u)")
+    return prefix + anchor + body
+
+
 def build(jobs):
     if not all(shutil.which(x) for x in ("git", "cmake", "ninja", "cl")):
         raise RuntimeError("Run build.cmd to load Visual Studio, CMake, and Ninja.")
@@ -86,6 +105,8 @@ def build(jobs):
                 stale.unlink()
         for src in new.iterdir():
             dst = generated / src.name
+            if src.match("generated_unit_*.cpp"):
+                src.write_bytes(optimize_register_access(src.read_bytes()))
             if not dst.exists() or digest(src) != digest(dst):
                 src.replace(dst)
     av = RECOMP / "host/third_party/ffmpeg"
