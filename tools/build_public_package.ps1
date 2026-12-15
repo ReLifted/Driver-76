@@ -29,6 +29,7 @@ $allowlistRoots = @(
     'Build-ReLifted.bat',
     'README.md',
     'THIRD_PARTY_NOTICES.md',
+    'assets',
     'build.cmd',
     'cmake',
     'disc.py',

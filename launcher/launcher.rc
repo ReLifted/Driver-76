@@ -1,5 +1,7 @@
 #include <winres.h>
 
+1 ICON "../assets/driver76.ico"
+101 BITMAP "../assets/driver76-logo.bmp"
 1 RT_MANIFEST "launcher.manifest"
 
 VS_VERSION_INFO VERSIONINFO

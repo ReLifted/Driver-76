@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/driver76-logo.png" alt="Driver '76 ReLifted" width="320">
+</p>
+
 # Driver '76 ReLifted — Native PC Port (Windows x64)
 
 A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v1.01) built with static AOT recompilation to C++20 via [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) and DirectX 12 rendering.

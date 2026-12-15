@@ -22,6 +22,8 @@ namespace {
 
 constexpr wchar_t kAppTitle[] = L"Driver '76 ReLifted";
 constexpr wchar_t kClassName[] = L"Driver76ReLiftedLauncherWnd";
+constexpr int IDI_APP_ICON = 1;
+constexpr int IDB_HEADER_LOGO = 101;
 
 constexpr UINT WM_EXTRACT_PROGRESS = WM_APP + 10;
 constexpr UINT WM_EXTRACT_DONE     = WM_APP + 11;
@@ -220,6 +222,9 @@ struct AppState {
     HFONT font_mono = nullptr;
     HBRUSH brush_bg = nullptr;
     HBRUSH brush_panel = nullptr;
+    HBITMAP logo_bmp = nullptr;
+    int logo_w = 0;
+    int logo_h = 0;
 
     RuntimePaths paths;
     d76::DiscProfile profile;
@@ -708,13 +713,33 @@ void paint_header(AppState &app, HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
     HGDIOBJ old_font = SelectObject(hdc, app.font_title);
+    int text_left = scale_dpi(app.hwnd, 18);
+    if (app.logo_bmp && app.logo_w > 0 && app.logo_h > 0) {
+        const int dst_h = scale_dpi(app.hwnd, 50);
+        const int dst_w = MulDiv(dst_h, app.logo_w, app.logo_h);
+        const int dst_x = scale_dpi(app.hwnd, 14);
+        const int dst_y = scale_dpi(app.hwnd, 6);
+        HDC mem_dc = CreateCompatibleDC(hdc);
+        if (mem_dc) {
+            HGDIOBJ old_bmp = SelectObject(mem_dc, app.logo_bmp);
+            BLENDFUNCTION bf{};
+            bf.BlendOp = AC_SRC_OVER;
+            bf.SourceConstantAlpha = 255;
+            bf.AlphaFormat = AC_SRC_ALPHA;
+            AlphaBlend(hdc, dst_x, dst_y, dst_w, dst_h, mem_dc, 0, 0, app.logo_w, app.logo_h, bf);
+            SelectObject(mem_dc, old_bmp);
+            DeleteDC(mem_dc);
+        }
+        text_left = dst_x + dst_w + scale_dpi(app.hwnd, 12);
+    }
+
     SetTextColor(hdc, RGB(248, 242, 232));
-    RECT title_rc = {scale_dpi(app.hwnd, 18), scale_dpi(app.hwnd, 10), rc.right - scale_dpi(app.hwnd, 190), scale_dpi(app.hwnd, 40)};
-    DrawTextW(hdc, L"DRIVER '76  RELIFTED", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT title_rc = {text_left, scale_dpi(app.hwnd, 10), rc.right - scale_dpi(app.hwnd, 174), scale_dpi(app.hwnd, 38)};
+    DrawTextW(hdc, app.logo_bmp ? L"RELIFTED" : L"DRIVER '76  RELIFTED", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, app.font_ui);
     SetTextColor(hdc, RGB(210, 190, 165));
-    RECT sub_rc = {scale_dpi(app.hwnd, 20), scale_dpi(app.hwnd, 38), rc.right - scale_dpi(app.hwnd, 190), scale_dpi(app.hwnd, 58)};
+    RECT sub_rc = {text_left, scale_dpi(app.hwnd, 37), rc.right - scale_dpi(app.hwnd, 174), scale_dpi(app.hwnd, 57)};
     DrawTextW(hdc, L"Native Windows x64 Port  |  DirectX 12  |  ULES-00740", -1, &sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Status pill on top-right
@@ -862,10 +887,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
         return launch_game_process(app, false) ? 0 : 1;
     }
 
+    HICON icon_big = static_cast<HICON>(LoadImageW(
+        hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON icon_small = static_cast<HICON>(LoadImageW(
+        hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+
+    app.logo_bmp = static_cast<HBITMAP>(LoadImageW(
+        hInstance, MAKEINTRESOURCEW(IDB_HEADER_LOGO), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
+    if (app.logo_bmp) {
+        BITMAP bm{};
+        if (GetObjectW(app.logo_bmp, sizeof(bm), &bm) > 0) {
+            app.logo_w = bm.bmWidth;
+            app.logo_h = bm.bmHeight;
+        }
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = icon_big;
+    wc.hIconSm = icon_small;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = kClassName;
@@ -927,5 +971,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     DeleteObject(app.font_bold);
     DeleteObject(app.font_title);
     DeleteObject(app.font_mono);
+    if (app.logo_bmp) DeleteObject(app.logo_bmp);
+    if (icon_big) DestroyIcon(icon_big);
+    if (icon_small) DestroyIcon(icon_small);
     return 0;
 }

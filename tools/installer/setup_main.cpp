@@ -28,12 +28,15 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "uuid.lib")
 
 namespace {
 
+constexpr int IDI_APP_ICON    = 1;
 constexpr int IDR_PAYLOAD_CAB = 101;
+constexpr int IDB_HEADER_LOGO = 102;
 
 constexpr int IDC_EDIT_DIR      = 1001;
 constexpr int IDC_BTN_BROWSE    = 1002;
@@ -522,6 +525,9 @@ struct GuiState {
     HFONT hFont = nullptr;
     HFONT hFontTitle = nullptr;
     HFONT hFontSmall = nullptr;
+    HBITMAP hLogo = nullptr;
+    int logoW = 0;
+    int logoH = 0;
     UINT dpi = 96;
     bool installing = false;
     bool installed = false;
@@ -567,6 +573,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                                          DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
             HINSTANCE hInst = cs->hInstance;
+
+            ui->hLogo = static_cast<HBITMAP>(LoadImageW(
+                hInst, MAKEINTRESOURCEW(IDB_HEADER_LOGO), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
+            if (ui->hLogo) {
+                BITMAP bm{};
+                if (GetObjectW(ui->hLogo, sizeof(bm), &bm) > 0) {
+                    ui->logoW = bm.bmWidth;
+                    ui->logoH = bm.bmHeight;
+                }
+            }
 
             HWND hLblDir = CreateWindowExW(0, L"STATIC", L"Installation folder:", WS_CHILD | WS_VISIBLE,
                                            S(20), S(104), S(300), S(18), hwnd, nullptr, hInst, nullptr);
@@ -653,18 +669,38 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 DeleteObject(brStripe);
 
                 SetBkMode(hdc, TRANSPARENT);
+                int textLeft = S(20);
+                if (ui->hLogo && ui->logoW > 0 && ui->logoH > 0) {
+                    int dstH = S(58);
+                    int dstW = MulDiv(dstH, ui->logoW, ui->logoH);
+                    int dstX = S(16);
+                    int dstY = S(12);
+                    HDC memDc = CreateCompatibleDC(hdc);
+                    if (memDc) {
+                        HGDIOBJ oldBmp = SelectObject(memDc, ui->hLogo);
+                        BLENDFUNCTION bf{};
+                        bf.BlendOp = AC_SRC_OVER;
+                        bf.SourceConstantAlpha = 255;
+                        bf.AlphaFormat = AC_SRC_ALPHA;
+                        AlphaBlend(hdc, dstX, dstY, dstW, dstH, memDc, 0, 0, ui->logoW, ui->logoH, bf);
+                        SelectObject(memDc, oldBmp);
+                        DeleteDC(memDc);
+                    }
+                    textLeft = dstX + dstW + S(14);
+                }
+
                 SetTextColor(hdc, RGB(248, 240, 224));
                 HGDIOBJ oldFont = SelectObject(hdc, ui->hFontTitle);
-                std::wstring hdr = L"DRIVER '76 RELIFTED  v" + Utf8ToWide(RELIFTED_VER_STR);
-                RECT rTitle{S(20), S(14), rc.right - S(20), S(42)};
+                std::wstring hdr = (ui->hLogo ? L"RELIFTED  v" : L"DRIVER '76 RELIFTED  v") + Utf8ToWide(RELIFTED_VER_STR);
+                RECT rTitle{textLeft, S(12), rc.right - S(16), S(40)};
                 DrawTextW(hdc, hdr.c_str(), -1, &rTitle, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
                 SelectObject(hdc, ui->hFontSmall);
                 SetTextColor(hdc, RGB(214, 198, 176));
-                RECT rSub{S(20), S(44), rc.right - S(20), S(76)};
+                RECT rSub{textLeft, S(42), rc.right - S(16), S(76)};
                 DrawTextW(hdc,
-                          L"Windows 10/11 x64 \u00B7 DirectX 12 \u00B7 Europe (ULES-00740) offline port.\n"
-                          L"Installs launcher + runtime. Existing saves and settings are preserved.",
+                          L"Windows 10/11 x64 \u00B7 DirectX 12 \u00B7 ULES-00740 offline port.\n"
+                          L"Installs launcher + runtime. Existing saves are preserved.",
                           -1, &rSub, DT_LEFT | DT_WORDBREAK);
                 SelectObject(hdc, oldFont);
             }
@@ -795,6 +831,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (ui->hFont) DeleteObject(ui->hFont);
                 if (ui->hFontTitle) DeleteObject(ui->hFontTitle);
                 if (ui->hFontSmall) DeleteObject(ui->hFontSmall);
+                if (ui->hLogo) DeleteObject(ui->hLogo);
             }
             PostQuitMessage(0);
             return 0;
@@ -844,6 +881,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
 
+    HICON hIconBig = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON hIconSmall = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = MainWndProc;
@@ -851,7 +895,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"Driver76ReLiftedSetupWindow";
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = hIconBig ? hIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = hIconSmall ? hIconSmall : wc.hIcon;
     RegisterClassExW(&wc);
 
     GuiState ui{};
@@ -888,6 +933,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         }
     }
 
+    if (hIconBig) DestroyIcon(hIconBig);
+    if (hIconSmall) DestroyIcon(hIconSmall);
     CoUninitialize();
     return 0;
 }

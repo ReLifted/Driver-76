@@ -14,10 +14,13 @@ add_executable(Driver76Launcher WIN32
 set_target_properties(Driver76Launcher PROPERTIES
     OUTPUT_NAME "Driver 76 ReLifted"
 )
+set_source_files_properties(launcher.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../assets/driver76.ico;${CMAKE_CURRENT_SOURCE_DIR}/../assets/driver76-logo.bmp"
+)
 target_compile_definitions(Driver76Launcher PRIVATE UNICODE _UNICODE)
 target_link_options(Driver76Launcher PRIVATE /MANIFEST:NO)
 target_link_libraries(Driver76Launcher PRIVATE
-    user32 gdi32 comctl32 comdlg32 shell32 bcrypt dxgi dwmapi
+    user32 gdi32 msimg32 comctl32 comdlg32 shell32 bcrypt dxgi dwmapi
 )
 
 add_executable(launcher_tests

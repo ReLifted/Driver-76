@@ -23,6 +23,7 @@ if (-not $OutputDir) {
 }
 
 $installerSrcDir = Join-Path $RepoRoot 'tools\installer'
+$assetsDir       = Join-Path $RepoRoot 'assets'
 
 function Find-VsDevCmd {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -105,7 +106,7 @@ $uninstallBat = Join-Path $workDir 'build_uninstall.cmd'
 setlocal
 call "$vsDevCmd" -arch=x64 -host_arch=x64 -no_logo >nul
 if errorlevel 1 exit /b 10
-rc /nologo /i "$workDir" /fo "$uninstallRes" "$installerSrcDir\uninstall.rc"
+rc /nologo /i "$workDir" /i "$assetsDir" /fo "$uninstallRes" "$installerSrcDir\uninstall.rc"
 if errorlevel 1 exit /b 11
 cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /I"$workDir" "$installerSrcDir\uninstall_main.cpp" /Fo"$workDir\uninstall_main.obj" /Fe"$uninstallExe" "$uninstallRes" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO shell32.lib ole32.lib advapi32.lib user32.lib
 if errorlevel 1 exit /b 12
@@ -173,9 +174,9 @@ if (Test-Path -LiteralPath $setupExe) { Remove-Item -LiteralPath $setupExe -Forc
 setlocal
 call "$vsDevCmd" -arch=x64 -host_arch=x64 -no_logo >nul
 if errorlevel 1 exit /b 20
-rc /nologo /i "$workDir" /fo "$setupRes" "$installerSrcDir\setup.rc"
+rc /nologo /i "$workDir" /i "$assetsDir" /fo "$setupRes" "$installerSrcDir\setup.rc"
 if errorlevel 1 exit /b 21
-cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /I"$workDir" "$installerSrcDir\setup_main.cpp" /Fo"$workDir\setup_main.obj" /Fe"$setupExe" "$setupRes" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO comctl32.lib cabinet.lib dwmapi.lib ole32.lib shell32.lib advapi32.lib gdi32.lib user32.lib uuid.lib
+cl /nologo /std:c++20 /O2 /MT /EHsc /DUNICODE /D_UNICODE /I"$workDir" "$installerSrcDir\setup_main.cpp" /Fo"$workDir\setup_main.obj" /Fe"$setupExe" "$setupRes" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO comctl32.lib cabinet.lib dwmapi.lib ole32.lib shell32.lib advapi32.lib gdi32.lib msimg32.lib user32.lib uuid.lib
 if errorlevel 1 exit /b 22
 "@ | Set-Content -LiteralPath $setupBat -Encoding ASCII
 
