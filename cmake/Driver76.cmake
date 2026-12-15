@@ -12,6 +12,9 @@ function(driver76_profile)
     file(READ "${original}" host)
     file(READ "${src}/driver76.inl" driver)
     file(READ "${src}/psmf.inl" psmf)
+    string(REPLACE "#include \"vcs_camera_input.hpp\""
+        "#include \"vcs_camera_input.hpp\"\n#include \"vcs_runtime_log.hpp\""
+        host "${host}")
     set(anchor "static const auto tick_now = current_tick;")
     string(FIND "${host}" "${anchor}" pos)
     if(pos EQUAL -1)
@@ -147,6 +150,91 @@ function(driver76_profile)
     endif()
     file(READ "${src}/vblank.inl" vblank_present)
     string(REPLACE "${present_anchor}" "void report_vblank_timing() {\n    ${vblank_diagnostics}}\n\n${vblank_present}\n${present_anchor}" host "${host}")
+    # Recover cleanly from transient invalid GE PC / malformed chunk errors instead
+    # of permanently freezing the display window during extended gameplay.
+    set(ge_loop_start "    list.state = GeListState::Running;\n    while (list.executed_commands < kMaximumCommandsPerRun) {")
+    set(ge_bad_pc "        if ((list.pc & 3u) != 0u || !fetch_ge_command(list.pc, op)) {\n            list.state = GeListState::Error;\n            ge_execution_stop(runtime, \"GE display list PC is invalid: \" + psprecomp::hex32(list.pc));\n            return false;\n        }")
+    set(ge_bad_rast "                list.state = GeListState::Error;\n                ge_execution_stop(runtime, \"GE rasterizer failed at \" + psprecomp::hex32(op_pc) + \": \" + render_error);\n                return false;")
+    set(ge_bad_bbox "                list.state = GeListState::Error;\n                ge_execution_stop(runtime, \"GE BBOX failed at \" + psprecomp::hex32(op_pc) + \": \" + bbox_error);\n                return false;")
+    set(ge_step_end "        list.pc = next_pc;\n    }")
+    foreach(needle IN ITEMS "${ge_loop_start}" "${ge_bad_pc}" "${ge_bad_rast}" "${ge_bad_bbox}" "${ge_step_end}")
+        string(FIND "${host}" "${needle}" gpos)
+        if(gpos EQUAL -1)
+            message(FATAL_ERROR "Cannot find GE recovery anchor in vcs_profile.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${ge_loop_start}" [=[    static const bool d76_strict_ge = std::getenv("PSPRECOMP_STRICT_GE") != nullptr;
+    static std::uint32_t d76_ge_recover_logs = 0u;
+    static std::uint32_t d76_ge_consecutive_aborts = 0u;
+    std::uint32_t d76_prev_pc = 0u;
+    std::uint32_t d76_prev_op = 0u;
+    std::uint32_t d76_prev_base = 0u;
+    std::uint32_t d76_prev_offset = 0u;
+    bool d76_list_aborted = false;
+    list.state = GeListState::Running;
+    while (list.executed_commands < kMaximumCommandsPerRun) {]=] host "${host}")
+    string(REPLACE "${ge_bad_pc}" [=[        if ((list.pc & 3u) != 0u || !fetch_ge_command(list.pc, op)) {
+            if (d76_ge_recover_logs < 32u) {
+                ++d76_ge_recover_logs;
+                char msg[256]{};
+                std::snprintf(msg, sizeof(msg),
+                    "invalid pc=0x%08x prev_pc=0x%08x prev_op=0x%08x base=0x%08x off=0x%08x start=0x%08x stack=%zu",
+                    list.pc, d76_prev_pc, d76_prev_op, d76_prev_base, d76_prev_offset,
+                    list.start_pc, list.stack.size());
+                vcs::runtime_log_error("ge-recover", msg);
+            }
+            if (!d76_strict_ge && !list.stack.empty()) {
+                const GeStackEntry entry = list.stack.back();
+                list.stack.pop_back();
+                ge_state.offset_address = entry.offset_address;
+                if (ge_state.commands[kGeCommandBase] != entry.base_command) {
+                    ge_state.commands[kGeCommandBase] = entry.base_command;
+                    ++ge_draw_state_revision;
+                }
+                list.pc = entry.pc & 0x0FFFFFFFu;
+                continue;
+            }
+            if (!d76_strict_ge && ++d76_ge_consecutive_aborts < 64u) {
+                d76_list_aborted = true;
+                list.state = GeListState::Completed;
+                restore_ge_list_context(list);
+                ge_state.offset_address = 0u;
+                (void)append_ge_callback(list, false, list.callback_token, list.pc, callbacks);
+                log_ge_histogram(list);
+                return true;
+            }
+            list.state = GeListState::Error;
+            ge_execution_stop(runtime, "GE display list PC is invalid: " + psprecomp::hex32(list.pc));
+            return false;
+        }]=] host "${host}")
+    string(REPLACE "${ge_bad_rast}" [=[                if (d76_ge_recover_logs < 32u) {
+                    ++d76_ge_recover_logs;
+                    vcs::runtime_log_error("ge-recover", "rasterizer at " + psprecomp::hex32(op_pc) + ": " + render_error);
+                }
+                if (d76_strict_ge) {
+                    list.state = GeListState::Error;
+                    ge_execution_stop(runtime, "GE rasterizer failed at " + psprecomp::hex32(op_pc) + ": " + render_error);
+                    return false;
+                }
+                break;]=] host "${host}")
+    string(REPLACE "${ge_bad_bbox}" [=[                if (d76_ge_recover_logs < 32u) {
+                    ++d76_ge_recover_logs;
+                    vcs::runtime_log_error("ge-recover", "bbox at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
+                }
+                if (d76_strict_ge) {
+                    list.state = GeListState::Error;
+                    ge_execution_stop(runtime, "GE BBOX failed at " + psprecomp::hex32(op_pc) + ": " + bbox_error);
+                    return false;
+                }
+                ge_state.bounding_box_result = false;
+                break;]=] host "${host}")
+    string(REPLACE "${ge_step_end}" [=[        d76_prev_pc = op_pc;
+        d76_prev_op = op;
+        d76_prev_base = ge_state.commands[kGeCommandBase];
+        d76_prev_offset = ge_state.offset_address;
+        if (!d76_list_aborted) d76_ge_consecutive_aborts = 0u;
+        list.pc = next_pc;
+    }]=] host "${host}")
     # Savedata robustness: atomic writes (temp file + rename) so a crash during
     # autosave can never truncate/corrupt an existing profile, real timestamps
     # + empty-directory filtering in LIST (11), saveNameList fallback in

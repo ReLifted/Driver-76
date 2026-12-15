@@ -59,6 +59,7 @@ runtime.register_hle("sceGe_user", 0xB448EC0Du, // sceGeBreak
                 ge_list_table.queue.erase(ge_list_table.queue.begin());
             }
         }
+        ge_state.offset_address = 0u;
         ctx.set_gpr(2, mode == 1u ? 0u : broken);
     });
 
