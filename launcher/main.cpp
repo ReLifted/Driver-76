@@ -125,8 +125,14 @@ constexpr int            kMsaaValues[] = {1, 2, 4, 8};
 constexpr const wchar_t *kAfLabels[] = {L"Off (1x)", L"4x", L"8x", L"16x"};
 constexpr int            kAfValues[] = {1, 4, 8, 16};
 
-constexpr const wchar_t *kFpsLabels[] = {L"60 FPS (Recommended)", L"30 FPS (PSP Original)", L"120 FPS (Experimental)"};
-constexpr int            kFpsValues[] = {60, 30, 120};
+constexpr const wchar_t *kFpsLabels[] = {
+    L"Unlimited (Default)",
+    L"60 FPS",
+    L"120 FPS",
+    L"240 FPS",
+    L"30 FPS (PSP Original)",
+};
+constexpr int            kFpsValues[] = {0, 60, 120, 240, 30};
 
 constexpr const wchar_t *kLangLabels[] = {L"English (en)", L"Spanish (es)", L"French (fr)", L"German (de)", L"Italian (it)"};
 constexpr const char    *kLangValues[] = {"en", "es", "fr", "de", "it"};

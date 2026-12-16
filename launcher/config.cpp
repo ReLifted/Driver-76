@@ -171,7 +171,14 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
             else if (k == "SMAA") s.smaa = parse_bool(v, s.smaa);
             else if (k == "AnisotropicFiltering") s.anisotropic_filtering = std::clamp(parse_int(v, s.anisotropic_filtering), 1, 16);
         } else if (section == "Timing") {
-            if (k == "FrameRate") s.frame_rate = std::clamp(parse_int(v, s.frame_rate), 30, 240);
+            if (k == "FrameRate") {
+                const std::string low = lower_copy(trim(v));
+                if (low == "0" || low == "unlimited" || low == "uncapped" || low == "off") {
+                    s.frame_rate = 0;
+                } else {
+                    s.frame_rate = std::clamp(parse_int(v, s.frame_rate), 30, 240);
+                }
+            }
         } else if (section == "Audio") {
             if (k == "Enabled") s.audio_enabled = parse_bool(v, s.audio_enabled);
             else if (k == "Volume") s.audio_volume = std::clamp(parse_int(v, s.audio_volume), 0, 100);

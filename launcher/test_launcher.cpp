@@ -71,6 +71,7 @@ int main() {
         out << "; keep this comment\n[Display]\nFullscreen=false\nCustomKey=keep\n";
     }
     d76::LauncherSettings s = d76::default_settings();
+    assert(s.frame_rate == 0);
     assert(d76::load_pspnative_ini(ini, s));
     assert(s.fullscreen == false);
     s.fullscreen = true;

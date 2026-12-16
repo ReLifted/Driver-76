@@ -125,11 +125,12 @@ if (Test-Path -LiteralPath $stagedProperShaders) {
     $psText = $psText -replace '(?m)^Enabled=true\b', 'Enabled=false'
     [System.IO.File]::WriteAllText($stagedProperShaders, $psText, [System.Text.UTF8Encoding]::new($false))
 }
-# Enable 16x anisotropic filtering by default so road and world mipmaps stay crisp at grazing angles.
+# Enable 16x anisotropic filtering and unlimited FPS by default in packaged installs.
 $stagedIni = Join-Path $dataDir 'PSPNative.ini'
 if (Test-Path -LiteralPath $stagedIni) {
     $iniText = Get-Content -LiteralPath $stagedIni -Raw
     $iniText = $iniText -replace '(?m)^AnisotropicFiltering=1\b', 'AnisotropicFiltering=16'
+    $iniText = $iniText -replace '(?m)^FrameRate=\d+\b', 'FrameRate=0'
     [System.IO.File]::WriteAllText($stagedIni, $iniText, [System.Text.UTF8Encoding]::new($false))
 }
 

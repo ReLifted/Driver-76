@@ -28,8 +28,8 @@ struct LauncherSettings {
     bool smaa = false;
     int anisotropic_filtering = 16;
 
-    // Timing
-    int frame_rate = 60;
+    // Timing (0 = Unlimited)
+    int frame_rate = 0;
 
     // Audio
     bool audio_enabled = true;
