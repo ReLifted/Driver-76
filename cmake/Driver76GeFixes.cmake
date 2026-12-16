@@ -14,7 +14,7 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find clear_depth in ge_gpu_backend.hpp")
     endif()
     string(REPLACE "${hdr_anchor}"
-        "${hdr_anchor}\n    bool stencil_test_enabled{};\n    std::uint32_t stencil_function{};\n    std::uint32_t stencil_reference{};\n    std::uint32_t stencil_mask{};\n    std::uint32_t stencil_sfail{};\n    std::uint32_t stencil_zfail{};\n    std::uint32_t stencil_zpass{};"
+        "${hdr_anchor}\n    bool stencil_test_enabled{};\n    std::uint32_t stencil_function{};\n    std::uint32_t stencil_reference{};\n    std::uint32_t stencil_mask{};\n    std::uint32_t stencil_sfail{};\n    std::uint32_t stencil_zfail{};\n    std::uint32_t stencil_zpass{};\n    std::uint32_t min_z{0u};\n    std::uint32_t max_z{65535u};"
         hdr_src "${hdr_src}")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/ge_gpu_backend.hpp" CONTENT "${hdr_src}" @ONLY)
 
@@ -31,7 +31,7 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find gpu_effective_draw_descriptor in ge_renderer.cpp")
     endif()
     string(REPLACE "${eff_anchor}"
-        "${eff_anchor}\n    draw.stencil_test_enabled = draw.clear_alpha;\n    if (draw.clear_alpha) {\n        draw.stencil_function = 1u;\n        draw.stencil_mask = 0xFFu;\n        draw.stencil_sfail = 2u;\n        draw.stencil_zfail = 2u;\n        draw.stencil_zpass = 2u;\n    }"
+        "${eff_anchor}\n    draw.min_z = 0u;\n    draw.max_z = 65535u;\n    draw.stencil_test_enabled = draw.clear_alpha;\n    if (draw.clear_alpha) {\n        draw.stencil_function = 1u;\n        draw.stencil_mask = 0xFFu;\n        draw.stencil_sfail = 2u;\n        draw.stencil_zfail = 2u;\n        draw.stencil_zpass = 2u;\n    }"
         ge_src "${ge_src}")
 
     set(rect_anchor "    const GeGpuDrawDescriptor effective_draw = gpu_effective_draw_descriptor(draw);\n    const bool sampled_texture_ready = effective_draw.texture_enabled &&\n        ge_gpu_backend_texture_available(effective_draw);\n\n    Color color = b.color;")
@@ -49,7 +49,7 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find alpha_mask decode in ge_renderer.cpp")
     endif()
     string(REPLACE "${alpha_anchor}"
-        "${alpha_anchor}\n            const std::uint32_t stencil_test = data24(commands[0xDCu]);\n            const std::uint32_t stencil_op = data24(commands[0xDDu]);\n            gpu_draw.stencil_test_enabled = (data24(commands[0x24u]) & 1u) != 0u;\n            gpu_draw.stencil_function = stencil_test & 7u;\n            gpu_draw.stencil_reference = (stencil_test >> 8u) & 0xFFu;\n            gpu_draw.stencil_mask = (stencil_test >> 16u) & 0xFFu;\n            gpu_draw.stencil_sfail = stencil_op & 7u;\n            gpu_draw.stencil_zfail = (stencil_op >> 8u) & 7u;\n            gpu_draw.stencil_zpass = (stencil_op >> 16u) & 7u;"
+        "${alpha_anchor}\n            const std::uint32_t stencil_test = data24(commands[0xDCu]);\n            const std::uint32_t stencil_op = data24(commands[0xDDu]);\n            gpu_draw.stencil_test_enabled = (data24(commands[0x24u]) & 1u) != 0u;\n            gpu_draw.stencil_function = stencil_test & 7u;\n            gpu_draw.stencil_reference = (stencil_test >> 8u) & 0xFFu;\n            gpu_draw.stencil_mask = (stencil_test >> 16u) & 0xFFu;\n            gpu_draw.stencil_sfail = stencil_op & 7u;\n            gpu_draw.stencil_zfail = (stencil_op >> 8u) & 7u;\n            gpu_draw.stencil_zpass = (stencil_op >> 16u) & 7u;\n            const std::uint32_t d76_min_z = data24(commands[0xD6u]) & 0xFFFFu;\n            const std::uint32_t d76_max_z = data24(commands[0xD7u]) & 0xFFFFu;\n            gpu_draw.min_z = d76_min_z;\n            gpu_draw.max_z = (d76_min_z == 0u && d76_max_z == 0u) ? 65535u : d76_max_z;"
         ge_src "${ge_src}")
 
     # PSP GE hardware guard-band range culling on CPU triangle path: reject
@@ -120,7 +120,49 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find adjacent_batch_merge_compatible pipeline_key check")
     endif()
     string(REPLACE "${merge_anchor}"
-        "${merge_anchor}\n    if (a.draw.stencil_test_enabled != b.draw.stencil_test_enabled) return false;\n    if (a.draw.stencil_test_enabled && (a.draw.stencil_reference & 0xFFu) != (b.draw.stencil_reference & 0xFFu)) return false;"
+        "${merge_anchor}\n    if (a.draw.stencil_test_enabled != b.draw.stencil_test_enabled) return false;\n    if (a.draw.stencil_test_enabled && (a.draw.stencil_reference & 0xFFu) != (b.draw.stencil_reference & 0xFFu)) return false;\n    if (a.draw.min_z != b.draw.min_z || a.draw.max_z != b.draw.max_z) return false;\n    if (a.bound_srv_index != b.bound_srv_index || a.bound_sampler_index != b.bound_sampler_index) return false;"
+        dx12_src "${dx12_src}")
+
+    # Only hash CLUT state in texture_key() for indexed formats (T4/T8/T16/T32),
+    # preventing non-indexed textures (like Driver '76's RGBA8888 sky dome texture)
+    # from minting stale duplicate cache entries whenever a prior draw changed CLUTs.
+    set(tkey_clut_anchor "    key = hash_mix(key, draw.texture_format);\n    key = hash_mix(key, draw.clut_address);\n    key = hash_mix(key, draw.clut_format);\n    key = hash_mix(key, draw.clut_shift);\n    key = hash_mix(key, draw.clut_mask);\n    key = hash_mix(key, draw.clut_start);\n    key = hash_mix(key, draw.clut_checksum);")
+    string(FIND "${dx12_src}" "${tkey_clut_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find texture_key CLUT block in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${tkey_clut_anchor}"
+        "    key = hash_mix(key, draw.texture_format);\n    if (draw.texture_format >= 4u && draw.texture_format <= 7u) {\n        key = hash_mix(key, draw.clut_address);\n        key = hash_mix(key, draw.clut_format);\n        key = hash_mix(key, draw.clut_shift);\n        key = hash_mix(key, draw.clut_mask);\n        key = hash_mix(key, draw.clut_start);\n        key = hash_mix(key, draw.clut_checksum);\n    }"
+        dx12_src "${dx12_src}")
+
+    # Capture texture SRV/sampler on each Dx12Batch at draw accumulation time and
+    # keep retired SRVs alive until after the current frame's fence completes so
+    # mid-frame texture replacements/evictions can never corrupt earlier batches.
+    set(batch_struct_anchor "    GeGpuHardwareTransform transform{};\n};")
+    set(retire_srv_anchor "    if (!s.fence || retire_after == 0u || s.fence->GetCompletedValue() >= retire_after)")
+    set(acc_col_batch_anchor "        batch.feedback_address = feedback_address;\n        (void)append_or_merge_batch(s, std::move(batch));")
+    set(acc_hw_batch_anchor "        batch.transform = transform;\n        (void)append_or_merge_batch(s, std::move(batch));")
+    set(bind_tex_anchor "                if (Dx12Texture *texture = find_cached_texture(s, texture_key(batch.draw));\n                    texture != nullptr && texture->image) {\n                    srv_index = texture->srv_index;\n                    sampler_index = texture->sampler_index;\n                }")
+    foreach(needle IN ITEMS "${batch_struct_anchor}" "${retire_srv_anchor}" "${acc_col_batch_anchor}" "${acc_hw_batch_anchor}" "${bind_tex_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find SRV-capture anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${batch_struct_anchor}"
+        "    GeGpuHardwareTransform transform{};\n    std::uint32_t bound_srv_index{};\n    std::uint32_t bound_sampler_index{};\n};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${retire_srv_anchor}"
+        "    retire_after = std::max(retire_after, s.next_fence);\n    if (!s.fence || retire_after == 0u || s.fence->GetCompletedValue() >= retire_after)"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${acc_col_batch_anchor}"
+        "        batch.feedback_address = feedback_address;\n        if (draw.texture_enabled && !framebuffer_feedback) {\n            if (Dx12Texture *tex = find_cached_texture(s, texture_key(draw)); tex != nullptr && tex->image) {\n                batch.bound_srv_index = tex->srv_index;\n                batch.bound_sampler_index = tex->sampler_index;\n            }\n        }\n        (void)append_or_merge_batch(s, std::move(batch));"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${acc_hw_batch_anchor}"
+        "        batch.transform = transform;\n        if (draw.texture_enabled && !framebuffer_feedback) {\n            if (Dx12Texture *tex = find_cached_texture(s, texture_key(draw)); tex != nullptr && tex->image) {\n                batch.bound_srv_index = tex->srv_index;\n                batch.bound_sampler_index = tex->sampler_index;\n            }\n        }\n        (void)append_or_merge_batch(s, std::move(batch));"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bind_tex_anchor}"
+        "                if (batch.bound_srv_index != 0u) {\n                    srv_index = batch.bound_srv_index;\n                    sampler_index = batch.bound_sampler_index;\n                } else if (Dx12Texture *texture = find_cached_texture(s, texture_key(batch.draw));\n                    texture != nullptr && texture->image) {\n                    srv_index = texture->srv_index;\n                    sampler_index = texture->sampler_index;\n                }"
         dx12_src "${dx12_src}")
 
     # Do not quantize alpha to 1-bit before D3D12 hardware blending on GU_PSM_5551 targets;
@@ -170,15 +212,35 @@ function(driver76_apply_ge_fixes sources_var)
         "        if (batch.draw.stencil_test_enabled && depth_format_has_stencil(s.depth_format)) {\n            s.list->OMSetStencilRef(batch.draw.stencil_reference & 0xFFu);\n        }\n${blend_var_anchor}"
         dx12_src "${dx12_src}")
 
-    # PSP GE hardware 4096x4096 guard-band range culling in DX12 VSMain,
-    # VSMainPacked0115, make_transform_constants, and model_to_d3d.
+    # PSP GE hardware MINZ/MAXZ depth-range clipping (0xD6/0xD7 via SV_ClipDistance0)
+    # and 4096x4096 guard-band range culling in DX12 VSMain, VSMainPacked0115,
+    # make_transform_constants, and model_to_d3d. Driver '76 uses MAXZ=300 on its
+    # distant low-LOD city pass (with Z-write off) to clip close low-LOD blocks;
+    # ignoring MAXZ lets close low-LOD building textures paint straight over the sky.
+    set(vs_out_anchor "struct VSOut {\n    float4 position : SV_POSITION;\n    float4 color : COLOR0;\n    float2 uv : TEXCOORD0;\n    float q : TEXCOORD1;\n    float fogFactor : FOG0;\n};")
+    set(vs_else_anchor "        o.fogFactor = input.fogFactor;\n    }\n    o.color = input.color;\n    if (TransformControl.z != 0u) {")
+    set(vs_0115_aff_anchor "    if (TransformControl.z != 0u) {\n        // Match the CPU path's per-channel RGBA8 clamp/truncation boundary.")
     set(vs_main_anchor "        float clipW = dot(TransformRow3, p);\n        if (abs(clipW) < 1.0e-12) clipW = 1.0;\n        float clipZ = dot(TransformRow2, p);\n        if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n        o.position = float4(dot(TransformRow0, p), dot(TransformRow1, p), clipZ, clipW);")
-    string(FIND "${dx12_src}" "${vs_main_anchor}" pos)
-    if(pos EQUAL -1)
-        message(FATAL_ERROR "Cannot find VSMain transform block in ge_gpu_backend_dx12.cpp")
-    endif()
+    foreach(needle IN ITEMS "${vs_out_anchor}" "${vs_else_anchor}" "${vs_0115_aff_anchor}" "${vs_main_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find VSMain MINZ/MAXZ anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${vs_out_anchor}"
+        "struct VSOut {\n    float4 position : SV_POSITION;\n    float4 color : COLOR0;\n    float2 uv : TEXCOORD0;\n    float q : TEXCOORD1;\n    float fogFactor : FOG0;\n    float2 clipDist : SV_ClipDistance0;\n};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "    VSOut o;"
+        "    VSOut o = (VSOut)0;\n    o.clipDist = float2(1.0, 1.0);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${vs_else_anchor}"
+        "        o.fogFactor = input.fogFactor;\n    }\n    o.color = input.color;\n    if ((TransformControl.z & 1u) != 0u) {"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${vs_0115_aff_anchor}"
+        "    if ((TransformControl.z & 1u) != 0u) {\n        // Match the CPU path's per-channel RGBA8 clamp/truncation boundary."
+        dx12_src "${dx12_src}")
     string(REPLACE "${vs_main_anchor}"
-        "        float clipW = dot(TransformRow3, p);\n        if (abs(clipW) < 1.0e-12) clipW = 1.0;\n        float rawClipZ = dot(TransformRow2, p);\n        float clipZ = rawClipZ;\n        if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n        float clipX = dot(TransformRow0, p);\n        float clipY = dot(TransformRow1, p);\n        bool zInside = (TransformControl.y == 0u) || (rawClipZ >= 0.0 && rawClipZ <= clipW);\n        if (clipW > 0.0 && zInside) {\n            float invW = 1.0 / clipW;\n            float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n            float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n            float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n            float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n            if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n                float qnan = asfloat(0x7FC00000u);\n                o.position = float4(qnan, qnan, qnan, qnan);\n                o.color = float4(0.0, 0.0, 0.0, 0.0);\n                o.uv = float2(0.0, 0.0);\n                o.q = 1.0;\n                o.fogFactor = 0.0;\n                return o;\n            }\n        }\n        o.position = float4(clipX, clipY, clipZ, clipW);"
+        "        float clipW = dot(TransformRow3, p);\n        if (abs(clipW) < 1.0e-12) clipW = 1.0;\n        float rawClipZ = dot(TransformRow2, p);\n        bool depthClip = (TransformControl.y & 1u) != 0u;\n        uint minZInt = (TransformControl.y >> 16u) & 0xFFFFu;\n        uint maxZInt = (TransformControl.z >> 16u) & 0xFFFFu;\n        bool customZRange = (minZInt > 0u) || (maxZInt < 65535u);\n        float minZ = float(minZInt) * (1.0 / 65535.0);\n        float maxZ = float(maxZInt) * (1.0 / 65535.0);\n        o.clipDist = customZRange ? float2(rawClipZ - minZ * clipW, maxZ * clipW - rawClipZ) : float2(1.0, 1.0);\n        float clipZ = rawClipZ;\n        if (!depthClip) clipZ = clamp(clipZ, 0.0, clipW);\n        float clipX = dot(TransformRow0, p);\n        float clipY = dot(TransformRow1, p);\n        float loZ = customZRange ? (minZ * clipW) : 0.0;\n        float hiZ = customZRange ? (maxZ * clipW) : clipW;\n        bool zInside = (!depthClip && !customZRange) || (rawClipZ >= loZ && rawClipZ <= hiZ);\n        if (clipW > 0.0 && zInside) {\n            float invW = 1.0 / clipW;\n            float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n            float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n            float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n            float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n            if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n                float qnan = asfloat(0x7FC00000u);\n                o.position = float4(qnan, qnan, qnan, qnan);\n                o.color = float4(0.0, 0.0, 0.0, 0.0);\n                o.uv = float2(0.0, 0.0);\n                o.q = 1.0;\n                o.fogFactor = 0.0;\n                o.clipDist = float2(-1.0, -1.0);\n                return o;\n            }\n        }\n        o.position = float4(clipX, clipY, clipZ, clipW);"
         dx12_src "${dx12_src}")
 
     set(vs_0115_anchor "    float clipW = dot(TransformRow3, p);\n    if (abs(clipW) < 1.0e-12) clipW = 1.0;\n    float clipZ = dot(TransformRow2, p);\n    if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n    o.position = float4(dot(TransformRow0, p), dot(TransformRow1, p), clipZ, clipW);")
@@ -187,7 +249,7 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find VSMainPacked0115 transform block in ge_gpu_backend_dx12.cpp")
     endif()
     string(REPLACE "${vs_0115_anchor}"
-        "    float clipW = dot(TransformRow3, p);\n    if (abs(clipW) < 1.0e-12) clipW = 1.0;\n    float rawClipZ = dot(TransformRow2, p);\n    float clipZ = rawClipZ;\n    if (TransformControl.y == 0u) clipZ = clamp(clipZ, 0.0, clipW);\n    float clipX = dot(TransformRow0, p);\n    float clipY = dot(TransformRow1, p);\n    bool zInside = (TransformControl.y == 0u) || (rawClipZ >= 0.0 && rawClipZ <= clipW);\n    if (clipW > 0.0 && zInside) {\n        float invW = 1.0 / clipW;\n        float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n        float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n        float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n        float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n        if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n            float qnan = asfloat(0x7FC00000u);\n            o.position = float4(qnan, qnan, qnan, qnan);\n            o.color = float4(0.0, 0.0, 0.0, 0.0);\n            o.uv = float2(0.0, 0.0);\n            o.q = 1.0;\n            o.fogFactor = 0.0;\n            return o;\n        }\n    }\n    o.position = float4(clipX, clipY, clipZ, clipW);"
+        "    float clipW = dot(TransformRow3, p);\n    if (abs(clipW) < 1.0e-12) clipW = 1.0;\n    float rawClipZ = dot(TransformRow2, p);\n    bool depthClip = (TransformControl.y & 1u) != 0u;\n    uint minZInt = (TransformControl.y >> 16u) & 0xFFFFu;\n    uint maxZInt = (TransformControl.z >> 16u) & 0xFFFFu;\n    bool customZRange = (minZInt > 0u) || (maxZInt < 65535u);\n    float minZ = float(minZInt) * (1.0 / 65535.0);\n    float maxZ = float(maxZInt) * (1.0 / 65535.0);\n    o.clipDist = customZRange ? float2(rawClipZ - minZ * clipW, maxZ * clipW - rawClipZ) : float2(1.0, 1.0);\n    float clipZ = rawClipZ;\n    if (!depthClip) clipZ = clamp(clipZ, 0.0, clipW);\n    float clipX = dot(TransformRow0, p);\n    float clipY = dot(TransformRow1, p);\n    float loZ = customZRange ? (minZ * clipW) : 0.0;\n    float hiZ = customZRange ? (maxZ * clipW) : clipW;\n    bool zInside = (!depthClip && !customZRange) || (rawClipZ >= loZ && rawClipZ <= hiZ);\n    if (clipW > 0.0 && zInside) {\n        float invW = 1.0 / clipW;\n        float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);\n        float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);\n        float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;\n        float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;\n        if (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0) {\n            float qnan = asfloat(0x7FC00000u);\n            o.position = float4(qnan, qnan, qnan, qnan);\n            o.color = float4(0.0, 0.0, 0.0, 0.0);\n            o.uv = float2(0.0, 0.0);\n            o.q = 1.0;\n            o.fogFactor = 0.0;\n            o.clipDist = float2(-1.0, -1.0);\n            return o;\n        }\n    }\n    o.position = float4(clipX, clipY, clipZ, clipW);"
         dx12_src "${dx12_src}")
 
     set(tf_const_anchor "    constants.fog = {hw.fog_end, hw.fog_slope, 0.0f, 0.0f};\n    constants.control = {1u, hw.depth_clip_enabled ? 1u : 0u,\n                         hw.vertex_color_affine ? 1u : 0u, 0u};")
@@ -196,7 +258,7 @@ function(driver76_apply_ge_fixes sources_var)
         message(FATAL_ERROR "Cannot find make_transform_constants fog/control anchor in ge_gpu_backend_dx12.cpp")
     endif()
     string(REPLACE "${tf_const_anchor}"
-        "    constants.fog = {hw.fog_end, hw.fog_slope,\n                     static_cast<float>(logical_width) * 0.5f,\n                     static_cast<float>(logical_height) * 0.5f};\n    const std::uint32_t off_x_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_x * 16.0f, 0.0f, 65535.0f));\n    const std::uint32_t off_y_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_y * 16.0f, 0.0f, 65535.0f));\n    constants.control = {1u, hw.depth_clip_enabled ? 1u : 0u,\n                         hw.vertex_color_affine ? 1u : 0u,\n                         (off_x_fp & 0xFFFFu) | ((off_y_fp & 0xFFFFu) << 16u)};"
+        "    constants.fog = {hw.fog_end, hw.fog_slope,\n                     static_cast<float>(logical_width) * 0.5f,\n                     static_cast<float>(logical_height) * 0.5f};\n    const std::uint32_t off_x_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_x * 16.0f, 0.0f, 65535.0f));\n    const std::uint32_t off_y_fp = static_cast<std::uint32_t>(\n        std::clamp(hw.viewport_offset_y * 16.0f, 0.0f, 65535.0f));\n    const std::uint32_t min_z_u16 = batch.draw.min_z & 0xFFFFu;\n    const std::uint32_t max_z_u16 = batch.draw.max_z & 0xFFFFu;\n    constants.control = {1u,\n                         (hw.depth_clip_enabled ? 1u : 0u) | (min_z_u16 << 16u),\n                         (hw.vertex_color_affine ? 1u : 0u) | (max_z_u16 << 16u),\n                         (off_x_fp & 0xFFFFu) | ((off_y_fp & 0xFFFFu) << 16u)};"
         dx12_src "${dx12_src}")
 
     set(m2d_anchor "    source.z = cz * z_a + cw * z_b;\n    source.w = cw;\n    if (!t.depth_clip_enabled)\n        source.z = std::clamp(source.z, 0.0f, cw);")
@@ -228,6 +290,73 @@ function(driver76_apply_ge_fixes sources_var)
     string(REPLACE "${acc_uv_anchor}"
         "        const std::uint32_t feedback_address = draw.texture_address & 0x001FFFF0u;\n        const Dx12FramebufferTarget *feedback_target = draw.texture_enabled\n            ? find_framebuffer_target(s, feedback_address) : nullptr;\n        const bool framebuffer_feedback = feedback_target != nullptr;\n        const float uv_div_w = framebuffer_feedback\n            ? static_cast<float>(feedback_target->logical_width != 0u ? feedback_target->logical_width : kReferenceWidth)\n            : static_cast<float>(draw.texture_width);\n        const float uv_div_h = framebuffer_feedback\n            ? static_cast<float>(feedback_target->logical_height != 0u ? feedback_target->logical_height : kReferenceHeight)\n            : static_cast<float>(draw.texture_height);\n        // At internal resolutions > 1x, bilinear filtering on small 2D through-mode\n        // atlas sprites (e.g. 16x16 font glyphs) can sample subpixels past [u0+0.5, u1-0.5]\n        // into adjacent glyphs. Restrict insetting to small alpha-blended/tested sprites\n        // so tiled fullscreen strips (such as 64x272 PMF video slices) stay seamless.\n        bool inset_sprite_uv = false;\n        float u_min = 0.0f, u_max = 0.0f, v_min = 0.0f, v_max = 0.0f;\n        float inset_u = 0.0f, inset_v = 0.0f;\n        if (sampled_texture && draw.through && !framebuffer_feedback &&\n            (draw.blend_enabled || draw.alpha_test_enabled) &&\n            (draw.texture_min_linear || draw.texture_mag_linear) &&\n            triangle_vertices.size() == 6u &&\n            (s.target_width > kReferenceWidth || s.target_height > kReferenceHeight)) {\n            u_min = u_max = triangle_vertices[0].u;\n            v_min = v_max = triangle_vertices[0].v;\n            for (const GeGpuVertex &sv : triangle_vertices) {\n                u_min = std::min(u_min, sv.u); u_max = std::max(u_max, sv.u);\n                v_min = std::min(v_min, sv.v); v_max = std::max(v_max, sv.v);\n            }\n            const float u_span = u_max - u_min;\n            const float v_span = v_max - v_min;\n            if (u_span <= 64.0f && v_span <= 64.0f) {\n                if (s.target_width > kReferenceWidth && u_span >= 2.0f)\n                    inset_u = std::min(0.49f, 0.5f * (1.0f - static_cast<float>(kReferenceWidth) / static_cast<float>(s.target_width)) + 0.02f);\n                if (s.target_height > kReferenceHeight && v_span >= 2.0f)\n                    inset_v = std::min(0.49f, 0.5f * (1.0f - static_cast<float>(kReferenceHeight) / static_cast<float>(s.target_height)) + 0.02f);\n                inset_sprite_uv = (inset_u > 0.0f || inset_v > 0.0f);\n            }\n        }\n        const std::uint32_t first = static_cast<std::uint32_t>(s.vertices.size());\n        for (const GeGpuVertex &source : triangle_vertices) {\n            Dx12UploadVertex vertex = make_upload_vertex(source);\n            if (sampled_texture && uv_div_w > 0.0f && uv_div_h > 0.0f) {\n                if (inset_sprite_uv) {\n                    if (inset_u > 0.0f) {\n                        if (vertex.u == u_min) vertex.u += inset_u;\n                        else if (vertex.u == u_max) vertex.u -= inset_u;\n                    }\n                    if (inset_v > 0.0f) {\n                        if (vertex.v == v_min) vertex.v += inset_v;\n                        else if (vertex.v == v_max) vertex.v -= inset_v;\n                    }\n                }\n                vertex.u /= uv_div_w;\n                vertex.v /= uv_div_h;\n            }\n            s.vertices.push_back(vertex);\n        }"
         dx12_src "${dx12_src}")
+
+    set(hw_acc_anchor [=[        if (indexed || triangle_indices.empty()) {
+            for (const GeGpuVertex &source : vertices)
+                s.vertices.push_back(make_upload_vertex(source));
+        } else {
+            // Exact Stage 44.7 fallback: expand the index stream on the CPU.
+            for (std::uint32_t index : triangle_indices) {
+                if (static_cast<std::size_t>(index) >= vertices.size()) {
+                    ++s.report.game_vertex_overflows;
+                    s.vertices.resize(first_vertex);
+                    return;
+                }
+                s.vertices.push_back(make_upload_vertex(vertices[index]));
+            }
+        }
+
+        if (indexed) {
+            for (std::uint32_t index : triangle_indices) {
+                if (static_cast<std::size_t>(index) >= vertices.size()) {
+                    ++s.report.game_vertex_overflows;
+                    s.vertices.resize(first_vertex);
+                    s.indices.resize(first_index);
+                    return;
+                }
+                s.indices.push_back(index);
+            }
+        }]=])
+    string(FIND "${dx12_src}" "${hw_acc_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find accumulate_hardware_triangles copy loop in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${hw_acc_anchor}" [=[        if (indexed || triangle_indices.empty()) {
+            const std::size_t n = vertices.size();
+            s.vertices.resize(first_vertex + n);
+            Dx12UploadVertex *dst = s.vertices.data() + first_vertex;
+            const GeGpuVertex *src = vertices.data();
+            for (std::size_t i = 0u; i < n; ++i)
+                dst[i] = make_upload_vertex(src[i]);
+        } else {
+            const std::size_t n = triangle_indices.size();
+            s.vertices.resize(first_vertex + n);
+            Dx12UploadVertex *dst = s.vertices.data() + first_vertex;
+            for (std::size_t i = 0u; i < n; ++i) {
+                const std::uint32_t index = triangle_indices[i];
+                if (static_cast<std::size_t>(index) >= vertices.size()) {
+                    ++s.report.game_vertex_overflows;
+                    s.vertices.resize(first_vertex);
+                    return;
+                }
+                dst[i] = make_upload_vertex(vertices[index]);
+            }
+        }
+
+        if (indexed) {
+            std::uint32_t max_idx = 0u;
+            for (std::uint32_t index : triangle_indices)
+                if (index > max_idx) max_idx = index;
+            if (static_cast<std::size_t>(max_idx) >= vertices.size()) {
+                ++s.report.game_vertex_overflows;
+                s.vertices.resize(first_vertex);
+                s.indices.resize(first_index);
+                return;
+            }
+            s.indices.resize(first_index + triangle_indices.size());
+            std::memcpy(s.indices.data() + first_index, triangle_indices.data(),
+                        triangle_indices.size() * sizeof(std::uint32_t));
+        }]=] dx12_src "${dx12_src}")
 
     set(adapted_dx12 "${CMAKE_BINARY_DIR}/driver76_ge_gpu_backend_dx12.cpp")
     file(CONFIGURE OUTPUT "${adapted_dx12}" CONTENT "${dx12_src}" @ONLY)
