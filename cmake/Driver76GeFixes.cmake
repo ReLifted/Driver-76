@@ -363,96 +363,15 @@ function(driver76_apply_ge_fixes sources_var)
     list(REMOVE_ITEM sources "${orig_dx12}")
     list(APPEND sources "${adapted_dx12}")
 
-    # 3b. Patch audio_output.cpp so a channel submitting a future-scheduled buffer
-    #     (start_us > virtual_time_us) never seals the mixer ring ahead of other
-    #     PSP channels still submitting for [virtual_time_us, start_us], and pause/flush
-    #     waveOut immediately when the game window loses focus (Alt+Tab).
+    # 3b. Replace audio_output.cpp with Driver '76's async waveOut writer so
+    #     blocking WinMM driver calls (20-65 ms waveOutWrite/waveOutReset stalls)
+    #     run on a dedicated background thread and never freeze the game thread,
+    #     while preserving future-scheduled channel safety and Alt+Tab mute/flush.
     set(orig_audio "${host_dir}/audio_output.cpp")
     if(orig_audio IN_LIST sources)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_audio}")
-        file(READ "${orig_audio}" audio_src)
-        set(mutex_anchor "#include <mutex>")
-        set(as_anchor "    std::uint64_t guest_anchor_us{};\n    bool timeline_anchored{};")
-        set(safety_anchor "constexpr std::uint64_t kMixSafetyFrames = 1024u;")
-        set(adv_locked_anchor "void advance_locked(AudioState &state, std::uint64_t guest_time_us) {\n    if (!state.timeline_anchored || !state.opened) return;")
-        set(sub_adv1 "    advance_locked(state, guest_time_us);\n\n    ChannelStream &stream = state.channels[channel];")
-        set(sub_adv2 "    stream.last_guest_time_us = guest_time_us;\n    // A submission can make enough older samples complete to fill another\n    // device block, so try once more after mixing it.\n    advance_locked(state, guest_time_us);")
-        set(adv_fn "void audio_output_advance(std::uint64_t guest_time_us) {\n    if (!audio_output_enabled()) return;\n    AudioState &state = audio_state();\n    std::lock_guard<std::mutex> guard(state.mutex);\n    if (!state.opened) return;\n    advance_locked(state, guest_time_us);")
-        set(shut_anchor "    state.timeline_anchored = false;")
-        set(win_end_anchor "void audio_output_shutdown() {")
-        set(nonwin_end_anchor "void audio_output_shutdown() {}")
-        foreach(needle IN ITEMS "${mutex_anchor}" "${as_anchor}" "${safety_anchor}" "${adv_locked_anchor}"
-                "${sub_adv1}" "${sub_adv2}" "${adv_fn}" "${shut_anchor}" "${win_end_anchor}" "${nonwin_end_anchor}")
-            string(FIND "${audio_src}" "${needle}" pos)
-            if(pos EQUAL -1)
-                message(FATAL_ERROR "Cannot find audio_output.cpp anchor: ${needle}")
-            endif()
-        endforeach()
-        string(REPLACE "${mutex_anchor}"
-            "#include <atomic>\n#include <mutex>"
-            audio_src "${audio_src}")
-        string(REPLACE "${safety_anchor}"
-            "constexpr std::uint64_t kMixSafetyFrames = 2048u;\nstd::atomic<bool> g_d76_audio_focus_muted{false};"
-            audio_src "${audio_src}")
-        string(REPLACE "${as_anchor}"
-            "${as_anchor}\n    std::uint64_t last_advance_guest_us{};\n    bool has_advance{};\n    bool focus_muted_active{};"
-            audio_src "${audio_src}")
-        string(REPLACE "${adv_locked_anchor}" [=[void reset_channel_locked(AudioState &state, std::uint32_t channel);
-
-void advance_locked(AudioState &state, std::uint64_t guest_time_us) {
-    if (!state.timeline_anchored || !state.opened) return;
-    const bool want_muted = g_d76_audio_focus_muted.load(std::memory_order_acquire);
-    if (want_muted) {
-        if (!state.focus_muted_active) {
-            state.focus_muted_active = true;
-            if (!state.playback_started) (void)waveOutRestart(state.device);
-            (void)waveOutReset(state.device);
-            for (Block &block : state.blocks) {
-                if ((block.header.dwFlags & WHDR_PREPARED) != 0u)
-                    (void)waveOutUnprepareHeader(state.device, &block.header, sizeof(WAVEHDR));
-            }
-            (void)waveOutPause(state.device);
-            std::fill(state.ring.begin(), state.ring.end(), 0);
-            state.playback_started = false;
-            state.recovering_from_underrun = false;
-        }
-        const std::uint64_t guest_frame = guest_frame_for(state, guest_time_us);
-        const std::uint64_t sealed_frame = guest_frame > kMixSafetyFrames
-            ? guest_frame - kMixSafetyFrames : 0u;
-        if (sealed_frame > state.output_frame) state.output_frame = sealed_frame;
-        return;
-    }
-    if (state.focus_muted_active) {
-        state.focus_muted_active = false;
-        std::fill(state.ring.begin(), state.ring.end(), 0);
-        state.output_frame = guest_frame_for(state, guest_time_us);
-        for (std::uint32_t ch = 0u; ch < kGuestChannels; ++ch)
-            reset_channel_locked(state, ch);
-        return;
-    }]=]
-            audio_src "${audio_src}")
-        string(REPLACE "${sub_adv1}"
-            "    const std::uint64_t advance_us = state.has_advance\n        ? std::min(guest_time_us, state.last_advance_guest_us) : guest_time_us;\n    advance_locked(state, advance_us);\n    if (state.focus_muted_active) return;\n\n    ChannelStream &stream = state.channels[channel];"
-            audio_src "${audio_src}")
-        string(REPLACE "${sub_adv2}"
-            "    stream.last_guest_time_us = guest_time_us;\n    // A submission can make enough older samples complete to fill another\n    // device block, so try once more after mixing it.\n    advance_locked(state, advance_us);"
-            audio_src "${audio_src}")
-        string(REPLACE "${adv_fn}"
-            "void audio_output_advance(std::uint64_t guest_time_us) {\n    if (!audio_output_enabled()) return;\n    AudioState &state = audio_state();\n    std::lock_guard<std::mutex> guard(state.mutex);\n    state.last_advance_guest_us = state.has_advance\n        ? std::max(state.last_advance_guest_us, guest_time_us) : guest_time_us;\n    state.has_advance = true;\n    if (!state.opened) return;\n    advance_locked(state, guest_time_us);"
-            audio_src "${audio_src}")
-        string(REPLACE "${shut_anchor}"
-            "${shut_anchor}\n    state.last_advance_guest_us = 0u;\n    state.has_advance = false;\n    state.focus_muted_active = false;"
-            audio_src "${audio_src}")
-        string(REPLACE "${win_end_anchor}"
-            "void d76_audio_set_focus_muted(bool muted) noexcept {\n    g_d76_audio_focus_muted.store(muted, std::memory_order_release);\n}\n\n${win_end_anchor}"
-            audio_src "${audio_src}")
-        string(REPLACE "${nonwin_end_anchor}"
-            "void d76_audio_set_focus_muted(bool) noexcept {}\n${nonwin_end_anchor}"
-            audio_src "${audio_src}")
-        set(adapted_audio "${CMAKE_BINARY_DIR}/driver76_audio_output.cpp")
-        file(CONFIGURE OUTPUT "${adapted_audio}" CONTENT "${audio_src}" @ONLY)
+        set(d76_audio_src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/audio_output.cpp")
         list(REMOVE_ITEM sources "${orig_audio}")
-        list(APPEND sources "${adapted_audio}")
+        list(APPEND sources "${d76_audio_src}")
     endif()
 
     # 4. Recompile other host TUs that hold GeGpuDrawDescriptor by value against
