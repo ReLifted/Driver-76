@@ -359,9 +359,11 @@ function(driver76_profile)
     # Include texture matrix commands 0x40..0x41 in transform updates (upstream stops at 0x3F).
     string(REPLACE "if (command >= 0x2Au && command <= 0x3Fu)\n            update_ge_transform_state(ge_state.transform, command, data);"
                    "if (command >= 0x2Au && command <= 0x41u)\n            update_ge_transform_state(ge_state.transform, command, data);" host "${host}")
-    # Include stencil commands (0x24, 0xDC, 0xDD) in GPU draw state revision tracking.
+    # Include stencil (0x24, 0xDC, 0xDD) and depth-range clip (0xD6, 0xD7) commands in GPU draw state revision tracking.
     string(REPLACE "case 0x21u: case 0x22u: case 0x23u: // blend/alpha/depth enable"
                    "case 0x21u: case 0x22u: case 0x23u: case 0x24u: // blend/alpha/depth/stencil enable" host "${host}")
+    string(REPLACE "case 0xD2u: case 0xD3u: case 0xD4u: case 0xD5u:"
+                   "case 0xD2u: case 0xD3u: case 0xD4u: case 0xD5u: case 0xD6u: case 0xD7u:" host "${host}")
     string(REPLACE "case 0xDBu: case 0xDEu: case 0xDFu:"
                    "case 0xDBu: case 0xDCu: case 0xDDu: case 0xDEu: case 0xDFu:" host "${host}")
     # Optional single-vblank diagnostic trigger (zero overhead unless DRIVER76_DUMP_VB1 is set).
@@ -374,7 +376,56 @@ function(driver76_profile)
         message(FATAL_ERROR "Cannot find GE command flag update block in vcs_profile.cpp")
     endif()
     string(REPLACE "${ge_flags_anchor}"
-        "        static constexpr std::array<std::uint8_t, 256> kD76GeCmdFlags = []() constexpr {\n            std::array<std::uint8_t, 256> t{};\n            for (std::uint32_t c = 0u; c < 256u; ++c) {\n                std::uint8_t f = 0u;\n                if (ge_command_affects_gpu_draw_descriptor(c)) f |= 1u;\n                if (c == 0x17u || (c >= 0x18u && c <= 0x1Bu) || c == 0x53u || (c >= 0x54u && c <= 0x58u) || (c >= 0x5Bu && c <= 0x5Du) || (c >= 0x5Fu && c <= 0x9Au)) f |= 2u;\n                if (c >= 0x3Cu && c <= 0x3Fu) f |= 4u;\n                else if ((c >= 0x42u && c <= 0x47u) || c == 0x4Cu || c == 0x4Du) f |= 8u;\n                if (c >= 0x2Au && c <= 0x41u) f |= 16u;\n                t[c] = f;\n            }\n            return t;\n        }();\n        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        const std::uint8_t cmd_flags = kD76GeCmdFlags[command];\n        if (cmd_flags != 0u) {\n            if (op != previous_command) {\n                if (cmd_flags & 1u) ++ge_draw_state_revision;\n                if (cmd_flags & 2u) ++ge_lighting_state_revision;\n                if (cmd_flags & 8u) ++ge_camera_state_revision;\n            }\n            if (cmd_flags & 4u) ++ge_camera_state_revision;\n            if (cmd_flags & 16u) update_ge_transform_state(ge_state.transform, command, data);\n        }"
+        "        static constexpr std::array<std::uint8_t, 256> kD76GeCmdFlags = []() constexpr {\n            std::array<std::uint8_t, 256> t{};\n            for (std::uint32_t c = 0u; c < 256u; ++c) {\n                std::uint8_t f = 0u;\n                if (ge_command_affects_gpu_draw_descriptor(c)) f |= 1u;\n                if (c == 0x17u || (c >= 0x18u && c <= 0x1Bu) || c == 0x53u || (c >= 0x54u && c <= 0x58u) || (c >= 0x5Bu && c <= 0x5Du) || (c >= 0x5Fu && c <= 0x9Au)) f |= 2u;\n                if (c >= 0x3Cu && c <= 0x3Fu) f |= 4u;\n                else if ((c >= 0x42u && c <= 0x47u) || c == 0x4Cu || c == 0x4Du) f |= 8u;\n                if (c >= 0x2Au && c <= 0x41u) f |= 16u;\n                if (c == 0xC4u) f |= 32u;\n                t[c] = f;\n            }\n            return t;\n        }();\n        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        const std::uint8_t cmd_flags = kD76GeCmdFlags[command];\n        if (cmd_flags != 0u) {\n            if (op != previous_command) {\n                if (cmd_flags & 1u) ++ge_draw_state_revision;\n                if (cmd_flags & 2u) ++ge_lighting_state_revision;\n                if (cmd_flags & 8u) ++ge_camera_state_revision;\n            }\n            if (cmd_flags & 4u) ++ge_camera_state_revision;\n            if (cmd_flags & 32u) ++ge_draw_state_revision;\n            if (cmd_flags & 16u) {\n                if (command == 0x3Bu) {\n                    const std::uint32_t wi = ge_state.transform.world_cursor & 0xFu;\n                    if (wi < 12u) ge_state.transform.world[wi] = std::bit_cast<float>(data << 8u);\n                    ge_state.transform.world_cursor = (wi + 1u) & 0xFu;\n                } else if (command == 0x3Au) {\n                    ge_state.transform.world_cursor = data & 0xFu;\n                } else {\n                    update_ge_transform_state(ge_state.transform, command, data);\n                }\n            }\n        }"
+        host "${host}")
+
+    # Direct 32 MB RAM command fetch in execute_ge_list (eliminates ~7,000
+    # 64 KiB window misses/frame on CALL/RET) + bump draw revision on list entry
+    # so per-PRIM CLUT checksum caching stays exact across lists.
+    set(ge_fetch_anchor "    const std::uint8_t *ge_fetch_pointer = nullptr;\n    std::uint32_t ge_fetch_guest_base = 0u;\n    std::size_t ge_fetch_bytes = 0u;\n    const auto read_le32_unaligned = [](const std::uint8_t *source) noexcept {\n        std::uint32_t value{};\n        std::memcpy(&value, source, sizeof(value));\n        if constexpr (std::endian::native == std::endian::big) {\n            value = ((value & 0x000000FFu) << 24u) |\n                    ((value & 0x0000FF00u) << 8u) |\n                    ((value & 0x00FF0000u) >> 8u) |\n                    ((value & 0xFF000000u) >> 24u);\n        }\n        return value;\n    };\n    const auto fetch_ge_command = [&](std::uint32_t pc, std::uint32_t &value) {\n        if (ge_fetch_pointer != nullptr && pc >= ge_fetch_guest_base) {\n            const std::size_t offset = static_cast<std::size_t>(pc - ge_fetch_guest_base);\n            if (offset <= ge_fetch_bytes && ge_fetch_bytes - offset >= 4u) {\n                value = read_le32_unaligned(ge_fetch_pointer + offset);\n                return true;\n            }\n        }\n\n        ge_fetch_pointer = nullptr;\n        ge_fetch_bytes = 0u;\n        ge_fetch_guest_base = pc;\n        constexpr std::array<std::size_t, 7> kFetchSizes{\n            65536u, 16384u, 4096u, 1024u, 256u, 64u, 4u};\n        for (const std::size_t bytes : kFetchSizes) {\n            if (const std::uint8_t *pointer = runtime.memory().raw_pointer(pc, bytes)) {\n                ge_fetch_pointer = pointer;\n                ge_fetch_bytes = bytes;\n                value = read_le32_unaligned(pointer);\n                return true;\n            }\n        }\n        return false;\n    };")
+    string(FIND "${host}" "${ge_fetch_anchor}" gfp_pos)
+    if(gfp_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find fetch_ge_command block in vcs_profile.cpp")
+    endif()
+    string(REPLACE "${ge_fetch_anchor}"
+        "    const auto &ge_ram_vec = runtime.memory().bytes();\n    const std::uint8_t *const ge_ram_data = ge_ram_vec.data();\n    const std::uint32_t ge_ram_limit4 = ge_ram_vec.size() >= 4u\n        ? static_cast<std::uint32_t>(ge_ram_vec.size() - 4u) : 0u;\n    const auto fetch_ge_command = [&](std::uint32_t pc, std::uint32_t &value) noexcept -> bool {\n        const std::uint32_t offset = (pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n        if (offset <= ge_ram_limit4) {\n            std::memcpy(&value, ge_ram_data + offset, 4u);\n            return true;\n        }\n        if (const std::uint8_t *pointer = runtime.memory().raw_pointer(pc, 4u)) {\n            std::memcpy(&value, pointer, 4u);\n            return true;\n        }\n        return false;\n    };\n    ++ge_draw_state_revision;"
+        host "${host}")
+
+    # Fast-path promote_expired_delays() & vcs_starvation_tick(): track earliest
+    # active timer deadline and reuse a static buffer so the starvation tick
+    # (every 256 dispatches/backedges) avoids a ~15 KB heap alloc + 4 hash-map
+    # traversals when no timers have expired.
+    set(ped_anchor "void promote_expired_delays() {\n    struct ExpiredDelay {\n        std::int32_t uid{};\n        std::uint64_t deadline{};\n        std::uint64_t sequence{};\n        psprecomp::AllegrexContext context{};\n    };\n    std::vector<ExpiredDelay> expired;\n    expired.reserve(thread_table.threads.size());\n    for (const auto &[uid, thread] : thread_table.threads) {\n        if (thread.state == ThreadState::Delayed && thread.delay_until_us <= virtual_time_us)\n            expired.push_back(ExpiredDelay{uid, thread.delay_until_us, thread.delay_sequence,\n                                           thread.suspended_context});\n    }\n    auto collect_timeouts = [&](auto &objects, const char *tag, const char *object_name) {\n        for (auto &[object_uid, object] : objects) {\n            auto waiter = object.waiters.begin();\n            while (waiter != object.waiters.end()) {\n                if (waiter->timeout_ptr == 0u || waiter->deadline > virtual_time_us) {\n                    ++waiter;\n                    continue;\n                }\n                finish_timed_wait(*waiter, 0x800201A8u);\n                if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr) {\n                    std::cerr << tag << \" uid=\" << waiter->uid << object_name\n                              << psprecomp::hex32(static_cast<std::uint32_t>(object_uid))\n                              << \" deadline=\" << waiter->deadline\n                              << \" v0=\" << psprecomp::hex32(waiter->context.gpr[2]) << \"\\n\";\n                }\n                expired.push_back(ExpiredDelay{waiter->uid, waiter->deadline,\n                                               waiter->sequence, waiter->context});\n                waiter = object.waiters.erase(waiter);\n            }\n        }\n    };\n    collect_timeouts(semaphore_table.semaphores, \"[sem-timeout]\", \" sema=\");\n    collect_timeouts(event_flag_table.flags, \"[event-timeout]\", \" flag=\");\n    for (auto it = timed_waits.begin(); it != timed_waits.end();) {\n        const auto thread = thread_table.threads.find(it->uid);\n        if (thread == thread_table.threads.end() || thread->second.wait_token != it->token) {\n            it = timed_waits.erase(it);\n            continue;\n        }\n        if (it->deadline > virtual_time_us) { ++it; continue; }\n        psprecomp::AllegrexContext context{};\n        if (it->take(context)) {\n            context.set_gpr(2, 0x800201A8u);\n            it->runtime->memory().store32(it->timeout_ptr, 0u);\n            if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr)\n                std::cerr << \"[timed-wait] uid=\" << it->uid << \" expired\" << \"\\n\";\n            expired.push_back(ExpiredDelay{it->uid, it->deadline, it->token, context});\n        }\n        it = timed_waits.erase(it);\n    }\n    // unordered_map iteration must never decide PSP scheduling order.  Kernel\n    // wakeups are replayed by deadline and by the order in which the waits were\n    // armed, with UID only as a final total-order guard.\n    std::sort(expired.begin(), expired.end(), [](const ExpiredDelay &left, const ExpiredDelay &right) {\n        if (left.deadline != right.deadline) return left.deadline < right.deadline;\n        if (left.sequence != right.sequence) return left.sequence < right.sequence;\n        return left.uid < right.uid;\n    });\n    for (const ExpiredDelay &item : expired) {\n        const auto thread = thread_table.threads.find(item.uid);\n        if (thread != thread_table.threads.end()) enqueue_continuation(item.uid, item.context);\n    }\n}")
+    string(FIND "${host}" "${ped_anchor}" ped_pos)
+    if(ped_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find promote_expired_delays in vcs_profile.cpp")
+    endif()
+    string(REPLACE "std::vector<TimedWait> timed_waits;"
+                   "std::vector<TimedWait> timed_waits;\nstd::uint64_t d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "${ped_anchor}"
+        "void promote_expired_delays() {\n    if (virtual_time_us < d76_next_deadline_us) return;\n    struct ExpiredDelay {\n        std::int32_t uid{};\n        std::uint64_t deadline{};\n        std::uint64_t sequence{};\n        psprecomp::AllegrexContext context{};\n    };\n    static std::vector<ExpiredDelay> expired;\n    expired.clear();\n    std::uint64_t next_deadline = UINT64_MAX;\n    for (const auto &[uid, thread] : thread_table.threads) {\n        if (thread.state == ThreadState::Delayed) {\n            if (thread.delay_until_us <= virtual_time_us) {\n                expired.push_back(ExpiredDelay{uid, thread.delay_until_us, thread.delay_sequence,\n                                               thread.suspended_context});\n            } else if (thread.delay_until_us < next_deadline) {\n                next_deadline = thread.delay_until_us;\n            }\n        }\n    }\n    auto collect_timeouts = [&](auto &objects, const char *tag, const char *object_name) {\n        for (auto &[object_uid, object] : objects) {\n            auto waiter = object.waiters.begin();\n            while (waiter != object.waiters.end()) {\n                if (waiter->timeout_ptr == 0u) {\n                    ++waiter;\n                    continue;\n                }\n                if (waiter->deadline > virtual_time_us) {\n                    if (waiter->deadline < next_deadline) next_deadline = waiter->deadline;\n                    ++waiter;\n                    continue;\n                }\n                finish_timed_wait(*waiter, 0x800201A8u);\n                if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr) {\n                    std::cerr << tag << \" uid=\" << waiter->uid << object_name\n                              << psprecomp::hex32(static_cast<std::uint32_t>(object_uid))\n                              << \" deadline=\" << waiter->deadline\n                              << \" v0=\" << psprecomp::hex32(waiter->context.gpr[2]) << \"\\n\";\n                }\n                expired.push_back(ExpiredDelay{waiter->uid, waiter->deadline,\n                                               waiter->sequence, waiter->context});\n                waiter = object.waiters.erase(waiter);\n            }\n        }\n    };\n    collect_timeouts(semaphore_table.semaphores, \"[sem-timeout]\", \" sema=\");\n    collect_timeouts(event_flag_table.flags, \"[event-timeout]\", \" flag=\");\n    for (auto it = timed_waits.begin(); it != timed_waits.end();) {\n        const auto thread = thread_table.threads.find(it->uid);\n        if (thread == thread_table.threads.end() || thread->second.wait_token != it->token) {\n            it = timed_waits.erase(it);\n            continue;\n        }\n        if (it->deadline > virtual_time_us) {\n            if (it->deadline < next_deadline) next_deadline = it->deadline;\n            ++it;\n            continue;\n        }\n        psprecomp::AllegrexContext context{};\n        if (it->take(context)) {\n            context.set_gpr(2, 0x800201A8u);\n            it->runtime->memory().store32(it->timeout_ptr, 0u);\n            if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr)\n                std::cerr << \"[timed-wait] uid=\" << it->uid << \" expired\" << \"\\n\";\n            expired.push_back(ExpiredDelay{it->uid, it->deadline, it->token, context});\n        }\n        it = timed_waits.erase(it);\n    }\n    d76_next_deadline_us = next_deadline;\n    if (expired.empty()) return;\n    if (expired.size() > 1u) {\n        std::sort(expired.begin(), expired.end(), [](const ExpiredDelay &left, const ExpiredDelay &right) {\n            if (left.deadline != right.deadline) return left.deadline < right.deadline;\n            if (left.sequence != right.sequence) return left.sequence < right.sequence;\n            return left.uid < right.uid;\n        });\n    }\n    for (const ExpiredDelay &item : expired) {\n        const auto thread = thread_table.threads.find(item.uid);\n        if (thread != thread_table.threads.end()) enqueue_continuation(item.uid, item.context);\n    }\n}"
+        host "${host}")
+    string(REPLACE "    timed_waits.push_back(TimedWait{uid, token, virtual_time_us + timeout, timeout_ptr, &rt, std::move(take)});"
+                   "    timed_waits.push_back(TimedWait{uid, token, virtual_time_us + timeout, timeout_ptr, &rt, std::move(take)});\n    d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "    current->second.delay_until_us = virtual_time_us + delay_microseconds;"
+                   "    current->second.delay_until_us = virtual_time_us + delay_microseconds;\n    d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "        it->second.waiters.push_back(SemaphoreWaiter{thread_table.current_uid, suspended, amount,\n            timeout_ptr, deadline, thread_table.next_delay_sequence++, &rt});"
+                   "        it->second.waiters.push_back(SemaphoreWaiter{thread_table.current_uid, suspended, amount,\n            timeout_ptr, deadline, thread_table.next_delay_sequence++, &rt});\n        if (timeout_ptr != 0u) d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "        it->second.waiters.push_back(EventFlagWaiter{\n            thread_table.current_uid, suspended, requested, mode, ctx.gpr[7],\n            timeout_ptr, deadline, thread_table.next_delay_sequence++, &rt});"
+                   "        it->second.waiters.push_back(EventFlagWaiter{\n            thread_table.current_uid, suspended, requested, mode, ctx.gpr[7],\n            timeout_ptr, deadline, thread_table.next_delay_sequence++, &rt});\n        if (timeout_ptr != 0u) d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "        current->second.delay_until_us = virtual_time_us + delay;"
+                   "        current->second.delay_until_us = virtual_time_us + delay;\n        d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "            record.delay_until_us = 100u;"
+                   "            record.delay_until_us = 100u;\n            d76_next_deadline_us = 0u;" host "${host}")
+    string(REPLACE "    thread_table = ThreadTable{};"
+                   "    thread_table = ThreadTable{};\n    d76_next_deadline_us = 0u;" host "${host}")
+    set(starve_anchor "void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    promote_expired_delays();\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;")
+    string(FIND "${host}" "${starve_anchor}" st_pos)
+    if(st_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find vcs_starvation_tick in vcs_profile.cpp")
+    endif()
+    string(REPLACE "${starve_anchor}"
+        "void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n    if (thread_table.continuations.empty()) return;\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;"
         host "${host}")
 
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76Strips.cmake")
@@ -716,28 +767,59 @@ function(driver76_profile)
         list(APPEND sources "${adapted_cfg}")
     endif()
 
-    # Feed Driver '76's PS2 controller struct (L_08A2B300 in generated_unit_0068.cpp)
-    # with raw mouse / gamepad right-stick camera floats (bypassing the 45-count PS2
-    # analog deadzone) and dedicated BUTTON_LEFT_THUMB horn input.
-    set(orig_u68 "")
+    # Resolve generated unit span dynamically from generated_unit_0000.cpp so
+    # controller & camera hooks work cleanly at any unit size (0x1000..0x8000).
+    set(d76_unit_base 142622720) # 0x08804000
+    set(d76_unit_span 4096)
+    set(d76_gen_dir "")
     foreach(s IN LISTS sources)
-        if(s MATCHES "generated_unit_0068\\.cpp$")
-            set(orig_u68 "${s}")
+        if(s MATCHES "generated_unit_0000\\.cpp$")
+            get_filename_component(d76_gen_dir "${s}" DIRECTORY)
+            file(STRINGS "${s}" d76_reg_line REGEX "register_generated_unit\\(0u,")
+            if(d76_reg_line MATCHES "register_generated_unit\\(0u, 0x([0-9A-Fa-f]+)u, ([0-9]+)u,")
+                set(d76_unit_span "${CMAKE_MATCH_2}")
+            endif()
             break()
         endif()
     endforeach()
-    if(orig_u68)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_u68}")
-        file(READ "${orig_u68}" u68_src)
+    if(d76_gen_dir)
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_gen")
+        target_include_directories(PSPNative PRIVATE "${d76_gen_dir}")
+        macro(d76_unit_for_addr addr out_idx)
+            math(EXPR _d76_u "(${addr} - ${d76_unit_base}) / ${d76_unit_span}")
+            if(_d76_u LESS 10)
+                set(${out_idx} "000${_d76_u}")
+            elseif(_d76_u LESS 100)
+                set(${out_idx} "00${_d76_u}")
+            elseif(_d76_u LESS 1000)
+                set(${out_idx} "0${_d76_u}")
+            else()
+                set(${out_idx} "${_d76_u}")
+            endif()
+        endmacro()
+        macro(d76_load_unit uid)
+            if(NOT DEFINED d76_patched_unit_${uid})
+                set(_d76_orig "${d76_gen_dir}/generated_unit_${uid}.cpp")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_d76_orig}")
+                file(READ "${_d76_orig}" d76_patched_unit_${uid})
+                list(APPEND d76_patched_unit_ids "${uid}")
+            endif()
+        endmacro()
+        set(d76_patched_unit_ids "")
+
+        # Feed Driver '76's PS2 controller struct (L_08A2B534) with raw mouse /
+        # gamepad right-stick camera floats and dedicated BUTTON_LEFT_THUMB horn.
+        d76_unit_for_addr(0x08A2B534 d76_ctrl_uid)
+        d76_load_unit("${d76_ctrl_uid}")
         set(u68_hdr "#include <limits>")
         set(u68_anchor "L_08A2B534:\n    d76_gpr[2] = (d76_gpr[18] | 0u);")
-        string(FIND "${u68_src}" "${u68_anchor}" u68_pos)
+        string(FIND "${d76_patched_unit_${d76_ctrl_uid}}" "${u68_anchor}" u68_pos)
         if(u68_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find controller update hook L_08A2B534 in generated_unit_0068.cpp")
+            message(FATAL_ERROR "Cannot find controller update hook L_08A2B534 in generated_unit_${d76_ctrl_uid}.cpp")
         endif()
         string(REPLACE "${u68_hdr}"
             "${u68_hdr}\n#include <algorithm>\nnamespace vcs { int vcs_camera_axis_x() noexcept; int vcs_camera_axis_y() noexcept; bool d76_horn_down() noexcept; }"
-            u68_src "${u68_src}")
+            d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
         string(REPLACE "${u68_anchor}" [=[L_08A2B534:
     {
         const std::uint8_t d76_horn_val = vcs::d76_horn_down() ? 255u : 0u;
@@ -753,44 +835,28 @@ function(driver76_profile)
         aot_mem.aot_store32(d76_gpr[17] + 80u, d76_ryb);
     }
     d76_gpr[2] = (d76_gpr[18] | 0u);]=]
-            u68_src "${u68_src}")
-        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_gen")
-        set(adapted_u68 "${CMAKE_BINARY_DIR}/d76_gen/generated_unit_0068.cpp")
-        file(CONFIGURE OUTPUT "${adapted_u68}" CONTENT "${u68_src}" @ONLY)
-        get_filename_component(d76_u68_dir "${orig_u68}" DIRECTORY)
-        target_include_directories(PSPNative PRIVATE "${d76_u68_dir}")
-        list(REMOVE_ITEM sources "${orig_u68}")
-        list(APPEND sources "${adapted_u68}")
-    endif()
+            d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
 
-    # Direct mouse & right-stick camera look for both on-foot (CCharacterCamera::Update
-    # at L_08A12EAC) and in-vehicle chase/bonnet cameras (CChaseCamera_LookAround at
-    # L_08A13FA0/L_08A13F88 and CChaseCamera pitch at L_08A10690/L_08A10718).
-    set(orig_u65 "")
-    foreach(s IN LISTS sources)
-        if(s MATCHES "generated_unit_0065\\.cpp$")
-            set(orig_u65 "${s}")
-            break()
-        endif()
-    endforeach()
-    if(orig_u65)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_u65}")
-        file(READ "${orig_u65}" u65_src)
-        set(u65_hdr "#include <limits>")
-        set(u65_char_anchor "L_08A12EAC:\n    { const float fs = d76_fpr[26];")
-        set(u65_veh_init_anchor "L_08A13FA0:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));")
-        set(u65_veh_yaw_anchor "L_08A13F88:\n    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));")
-        set(u65_veh_pitch_anchor "L_08A10690:\n    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);")
-        set(u65_veh_axis_anchor "L_08A10718:\n    d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));\n    d76_gpr[4] = (d76_gpr[23] | 0u);\n    d76_gpr[31] = (0x08A10728u);\n    d76_gpr[5] = (d76_gpr[19] | 0u);")
-        foreach(needle IN ITEMS "${u65_char_anchor}" "${u65_veh_init_anchor}" "${u65_veh_yaw_anchor}" "${u65_veh_pitch_anchor}" "${u65_veh_axis_anchor}")
-            string(FIND "${u65_src}" "${needle}" u65_pos)
-            if(u65_pos EQUAL -1)
-                message(FATAL_ERROR "Cannot find camera hook in generated_unit_0065.cpp: ${needle}")
+        # Direct mouse & right-stick camera look for both on-foot (CCharacterCamera::Update
+        # at L_08A12EAC) and in-vehicle chase/bonnet cameras (CChaseCamera_LookAround at
+        # L_08A13FA0/L_08A13F88 and CChaseCamera pitch at L_08A10690/L_08A10718).
+        set(d76_cam_decls "namespace vcs { void d76_apply_character_camera(float &, float &, float &, float &) noexcept; void d76_reset_vehicle_camera() noexcept; std::uint32_t d76_update_vehicle_camera_yaw(std::uint32_t) noexcept; float d76_vehicle_camera_pitch() noexcept; }")
+        macro(d76_ensure_cam_decls uid)
+            string(FIND "${d76_patched_unit_${uid}}" "d76_apply_character_camera" _d76_has_decl)
+            if(_d76_has_decl EQUAL -1)
+                string(REPLACE "#include <limits>" "#include <limits>\n${d76_cam_decls}"
+                    d76_patched_unit_${uid} "${d76_patched_unit_${uid}}")
             endif()
-        endforeach()
-        string(REPLACE "${u65_hdr}"
-            "${u65_hdr}\nnamespace vcs { void d76_apply_character_camera(float &, float &, float &, float &) noexcept; void d76_reset_vehicle_camera() noexcept; std::uint32_t d76_update_vehicle_camera_yaw(std::uint32_t) noexcept; float d76_vehicle_camera_pitch() noexcept; }"
-            u65_src "${u65_src}")
+        endmacro()
+
+        d76_unit_for_addr(0x08A12EAC d76_cam_char_uid)
+        d76_load_unit("${d76_cam_char_uid}")
+        d76_ensure_cam_decls("${d76_cam_char_uid}")
+        set(u65_char_anchor "L_08A12EAC:\n    { const float fs = d76_fpr[26];")
+        string(FIND "${d76_patched_unit_${d76_cam_char_uid}}" "${u65_char_anchor}" u65_pos)
+        if(u65_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find camera hook L_08A12EAC in generated_unit_${d76_cam_char_uid}.cpp")
+        endif()
         string(REPLACE "${u65_char_anchor}" [=[L_08A12EAC:
     {
         float d76_curr_pitch = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + 192u));
@@ -799,15 +865,39 @@ function(driver76_profile)
         aot_mem.aot_store32(d76_gpr[16] + 192u, __builtin_bit_cast(std::uint32_t, d76_curr_pitch));
     }
     { const float fs = d76_fpr[26];]=]
-            u65_src "${u65_src}")
+            d76_patched_unit_${d76_cam_char_uid} "${d76_patched_unit_${d76_cam_char_uid}}")
+
+        d76_unit_for_addr(0x08A13FA0 d76_cam_yaw_uid)
+        d76_load_unit("${d76_cam_yaw_uid}")
+        d76_ensure_cam_decls("${d76_cam_yaw_uid}")
+        set(u65_veh_init_anchor "L_08A13FA0:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));")
+        set(u65_veh_yaw_anchor "L_08A13F88:\n    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));")
+        foreach(needle IN ITEMS "${u65_veh_init_anchor}" "${u65_veh_yaw_anchor}")
+            string(FIND "${d76_patched_unit_${d76_cam_yaw_uid}}" "${needle}" u65_pos)
+            if(u65_pos EQUAL -1)
+                message(FATAL_ERROR "Cannot find camera hook in generated_unit_${d76_cam_yaw_uid}.cpp: ${needle}")
+            endif()
+        endforeach()
         string(REPLACE "${u65_veh_init_anchor}" [=[L_08A13FA0:
     vcs::d76_reset_vehicle_camera();
     d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));]=]
-            u65_src "${u65_src}")
+            d76_patched_unit_${d76_cam_yaw_uid} "${d76_patched_unit_${d76_cam_yaw_uid}}")
         string(REPLACE "${u65_veh_yaw_anchor}" [=[L_08A13F88:
     d76_gpr[2] = vcs::d76_update_vehicle_camera_yaw(d76_gpr[2]);
     d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));]=]
-            u65_src "${u65_src}")
+            d76_patched_unit_${d76_cam_yaw_uid} "${d76_patched_unit_${d76_cam_yaw_uid}}")
+
+        d76_unit_for_addr(0x08A10690 d76_cam_pitch_uid)
+        d76_load_unit("${d76_cam_pitch_uid}")
+        d76_ensure_cam_decls("${d76_cam_pitch_uid}")
+        set(u65_veh_pitch_anchor "L_08A10690:\n    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);")
+        set(u65_veh_axis_anchor "L_08A10718:\n    d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));\n    d76_gpr[4] = (d76_gpr[23] | 0u);\n    d76_gpr[31] = (0x08A10728u);\n    d76_gpr[5] = (d76_gpr[19] | 0u);")
+        foreach(needle IN ITEMS "${u65_veh_pitch_anchor}" "${u65_veh_axis_anchor}")
+            string(FIND "${d76_patched_unit_${d76_cam_pitch_uid}}" "${needle}" u65_pos)
+            if(u65_pos EQUAL -1)
+                message(FATAL_ERROR "Cannot find camera hook in generated_unit_${d76_cam_pitch_uid}.cpp: ${needle}")
+            endif()
+        endforeach()
         string(REPLACE "${u65_veh_pitch_anchor}" [=[L_08A10690:
     {
         const float d76_vp = vcs::d76_vehicle_camera_pitch();
@@ -817,20 +907,21 @@ function(driver76_profile)
         }
     }
     { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);]=]
-            u65_src "${u65_src}")
+            d76_patched_unit_${d76_cam_pitch_uid} "${d76_patched_unit_${d76_cam_pitch_uid}}")
         string(REPLACE "${u65_veh_axis_anchor}" [=[L_08A10718:
     d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));
     d76_gpr[4] = (d76_gpr[23] | 0u);
     d76_gpr[31] = (0x08A10728u);
     d76_gpr[5] = (vcs::d76_vehicle_camera_pitch() != 0.0f) ? (d76_gpr[29] + 288u) : (d76_gpr[19] | 0u);]=]
-            u65_src "${u65_src}")
-        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_gen")
-        set(adapted_u65 "${CMAKE_BINARY_DIR}/d76_gen/generated_unit_0065.cpp")
-        file(CONFIGURE OUTPUT "${adapted_u65}" CONTENT "${u65_src}" @ONLY)
-        get_filename_component(d76_u65_dir "${orig_u65}" DIRECTORY)
-        target_include_directories(PSPNative PRIVATE "${d76_u65_dir}")
-        list(REMOVE_ITEM sources "${orig_u65}")
-        list(APPEND sources "${adapted_u65}")
+            d76_patched_unit_${d76_cam_pitch_uid} "${d76_patched_unit_${d76_cam_pitch_uid}}")
+
+        foreach(uid IN LISTS d76_patched_unit_ids)
+            set(_d76_orig "${d76_gen_dir}/generated_unit_${uid}.cpp")
+            set(_d76_adapted "${CMAKE_BINARY_DIR}/d76_gen/generated_unit_${uid}.cpp")
+            file(CONFIGURE OUTPUT "${_d76_adapted}" CONTENT "${d76_patched_unit_${uid}}" @ONLY)
+            list(REMOVE_ITEM sources "${_d76_orig}")
+            list(APPEND sources "${_d76_adapted}")
+        endforeach()
     endif()
 
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76GeFixes.cmake")
@@ -910,14 +1001,183 @@ function(driver76_profile)
         }]=] gm_hdr "${gm_hdr}")
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_inc/psprecomp")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/guest_memory.hpp" CONTENT "${gm_hdr}" @ONLY)
+
+    # Keep VFPU prefix fast paths tiny inline and move cold prefix decoding
+    # out-of-line so /Ob1 does not bloat AOT units or trigger MSVC optimizer bailouts.
+    set(orig_ctx_hdr "${CMAKE_SOURCE_DIR}/include/psprecomp/allegrex_context.hpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_ctx_hdr}")
+    file(READ "${orig_ctx_hdr}" ctx_hdr)
+    set(ctx_src_pfx_anchor [=[    template <std::uint32_t Length, std::uint32_t ControlIndex>
+    PSPRECOMP_CONTEXT_FORCEINLINE void apply_vfpu_source_prefix_ct(float *value) const noexcept {
+        static_assert(Length >= 1u && Length <= 4u);
+        static_assert(ControlIndex < 2u);
+        const std::uint32_t prefix = vfpu_ctrl[ControlIndex];
+        if (prefix == 0xE4u) return;
+        const float o0 = value[0];
+        const float o1 = Length >= 2u ? value[1] : 0.0f;
+        const float o2 = Length >= 3u ? value[2] : 0.0f;
+        const float o3 = Length >= 4u ? value[3] : 0.0f;
+        const float original[4]{o0, o1, o2, o3};
+        static constexpr float constants[8] = {
+            0.0f, 1.0f, 2.0f, 0.5f, 3.0f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f,
+        };
+        auto lane_value = [&](std::uint32_t i) {
+            const std::uint32_t lane = (prefix >> (i * 2u)) & 3u;
+            const bool absolute = ((prefix >> (8u + i)) & 1u) != 0u;
+            const bool use_constant = ((prefix >> (12u + i)) & 1u) != 0u;
+            const bool negate = ((prefix >> (16u + i)) & 1u) != 0u;
+            float out = use_constant ? constants[lane + (absolute ? 4u : 0u)]
+                                     : (lane < Length ? original[lane] : 0.0f);
+            if (!use_constant && absolute) out = std::fabs(out);
+            if (negate) out = std::bit_cast<float>(std::bit_cast<std::uint32_t>(out) ^ 0x80000000u);
+            return out;
+        };
+        value[0] = lane_value(0u);
+        if constexpr (Length >= 2u) value[1] = lane_value(1u);
+        if constexpr (Length >= 3u) value[2] = lane_value(2u);
+        if constexpr (Length >= 4u) value[3] = lane_value(3u);
+    }]=])
+    set(ctx_dst_pfx_anchor [=[    template <std::uint32_t VectorRegister, std::uint32_t Length>
+    PSPRECOMP_CONTEXT_FORCEINLINE void write_vfpu_vector_with_destination_prefix_ct(const float *source) noexcept {
+        static_assert(Length >= 1u && Length <= 4u);
+        const std::uint32_t destination_prefix = vfpu_ctrl[2];
+        float value[4]{source[0], Length >= 2u ? source[1] : 0.0f,
+                       Length >= 3u ? source[2] : 0.0f, Length >= 4u ? source[3] : 0.0f};
+        auto saturate_lane = [&](std::uint32_t i) {
+            const std::uint32_t saturation = (destination_prefix >> (i * 2u)) & 3u;
+            if (saturation == 1u) value[i] = std::fmin(1.0f, std::fmax(0.0f, value[i]));
+            else if (saturation == 3u) value[i] = std::fmin(1.0f, std::fmax(-1.0f, value[i]));
+        };
+        saturate_lane(0u);
+        if constexpr (Length >= 2u) saturate_lane(1u);
+        if constexpr (Length >= 3u) saturate_lane(2u);
+        if constexpr (Length >= 4u) saturate_lane(3u);
+
+        if ((destination_prefix & (1u << 8u)) == 0u) {
+            constexpr std::size_t i0 = vfpu_vector_lane_index(VectorRegister, Length, 0u);
+            vfpu[i0] = value[0];
+        }
+        if constexpr (Length >= 2u) if ((destination_prefix & (1u << 9u)) == 0u) {
+            constexpr std::size_t i1 = vfpu_vector_lane_index(VectorRegister, Length, 1u);
+            vfpu[i1] = value[1];
+        }
+        if constexpr (Length >= 3u) if ((destination_prefix & (1u << 10u)) == 0u) {
+            constexpr std::size_t i2 = vfpu_vector_lane_index(VectorRegister, Length, 2u);
+            vfpu[i2] = value[2];
+        }
+        if constexpr (Length >= 4u) if ((destination_prefix & (1u << 11u)) == 0u) {
+            constexpr std::size_t i3 = vfpu_vector_lane_index(VectorRegister, Length, 3u);
+            vfpu[i3] = value[3];
+        }
+        eat_vfpu_prefixes();
+    }]=])
+    set(ctx_eat_anchor [=[    PSPRECOMP_CONTEXT_FORCEINLINE void eat_vfpu_prefixes() noexcept {
+        vfpu_ctrl[0] = 0xE4u;
+        vfpu_ctrl[1] = 0xE4u;
+        vfpu_ctrl[2] = 0u;
+    }]=])
+    set(ctx_slow_src_anchor "    void apply_vfpu_source_prefix(float *value, std::uint32_t length, std::uint32_t control_index) const noexcept {")
+    set(ctx_slow_dst_anchor "    void write_vfpu_vector_with_destination_prefix(const float *source, std::uint32_t vector_register,")
+    foreach(needle IN ITEMS "${ctx_src_pfx_anchor}" "${ctx_dst_pfx_anchor}" "${ctx_eat_anchor}" "${ctx_slow_src_anchor}" "${ctx_slow_dst_anchor}")
+        string(FIND "${ctx_hdr}" "${needle}" cpos)
+        if(cpos EQUAL -1)
+            message(FATAL_ERROR "Cannot find VFPU anchor in allegrex_context.hpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${ctx_src_pfx_anchor}" [=[    template <std::uint32_t Length, std::uint32_t ControlIndex>
+    PSPRECOMP_CONTEXT_FORCEINLINE void apply_vfpu_source_prefix_ct(float *value) const noexcept {
+        static_assert(Length >= 1u && Length <= 4u);
+        static_assert(ControlIndex < 2u);
+        if (vfpu_ctrl[ControlIndex] != 0xE4u) [[unlikely]] {
+            apply_vfpu_source_prefix(value, Length, ControlIndex);
+        }
+    }]=] ctx_hdr "${ctx_hdr}")
+    string(REPLACE "${ctx_dst_pfx_anchor}" [=[    template <std::uint32_t VectorRegister, std::uint32_t Length>
+    PSPRECOMP_CONTEXT_FORCEINLINE void write_vfpu_vector_with_destination_prefix_ct(const float *source) noexcept {
+        static_assert(Length >= 1u && Length <= 4u);
+        if (vfpu_ctrl[2] != 0u) [[unlikely]] {
+            write_vfpu_vector_with_destination_prefix(source, VectorRegister, Length);
+            return;
+        }
+        write_vfpu_vector_ct<VectorRegister, Length>(source);
+        if (((vfpu_ctrl[0] ^ 0xE4u) | (vfpu_ctrl[1] ^ 0xE4u)) != 0u) [[unlikely]] {
+            vfpu_ctrl[0] = 0xE4u;
+            vfpu_ctrl[1] = 0xE4u;
+        }
+    }]=] ctx_hdr "${ctx_hdr}")
+    string(REPLACE "${ctx_eat_anchor}" [=[    PSPRECOMP_CONTEXT_FORCEINLINE void eat_vfpu_prefixes() noexcept {
+        if (((vfpu_ctrl[0] ^ 0xE4u) | (vfpu_ctrl[1] ^ 0xE4u) | vfpu_ctrl[2]) != 0u) [[unlikely]] {
+            vfpu_ctrl[0] = 0xE4u;
+            vfpu_ctrl[1] = 0xE4u;
+            vfpu_ctrl[2] = 0u;
+        }
+    }]=] ctx_hdr "${ctx_hdr}")
+    string(REPLACE "${ctx_slow_src_anchor}"
+        "#if defined(_MSC_VER)\n    __declspec(noinline)\n#elif defined(__GNUC__) || defined(__clang__)\n    __attribute__((noinline))\n#endif\n${ctx_slow_src_anchor}"
+        ctx_hdr "${ctx_hdr}")
+    string(REPLACE "${ctx_slow_dst_anchor}"
+        "#if defined(_MSC_VER)\n    __declspec(noinline)\n#elif defined(__GNUC__) || defined(__clang__)\n    __attribute__((noinline))\n#endif\n${ctx_slow_dst_anchor}"
+        ctx_hdr "${ctx_hdr}")
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/allegrex_context.hpp" CONTENT "${ctx_hdr}" @ONLY)
+
+    # Expand direct unit capacity for 4 KiB (0x1000) units so every AOT unit stays
+    # below MSVC's global optimizer threshold, force-inline loop_backedge(), and
+    # keep invoke_chained_direct() compact with out-of-line fallback.
+    set(orig_rt_hdr "${CMAKE_SOURCE_DIR}/include/psprecomp/runtime.hpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${orig_rt_hdr}")
+    file(READ "${orig_rt_hdr}" rt_hdr)
+    set(rt_cap_anchor "    static constexpr std::size_t kGeneratedUnitFastCapacity = 512u;")
+    set(rt_loop_anchor "    [[nodiscard]] bool loop_backedge(AllegrexContext &ctx, std::uint32_t target) {")
+    set(rt_dg_orig "        struct DepthGuard {\n            std::uint32_t &depth;\n            explicit DepthGuard(std::uint32_t &value) : depth(value) { ++depth; }\n            ~DepthGuard() { --depth; }\n        } guard(chain_depth_);")
+    set(rt_dg_end "        if (chain_context_invalidated_) {")
+    foreach(needle IN ITEMS "${rt_cap_anchor}" "${rt_loop_anchor}" "${rt_dg_orig}" "${rt_dg_end}")
+        string(FIND "${rt_hdr}" "${needle}" rt_pos)
+        if(rt_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find anchor in runtime.hpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${rt_cap_anchor}"
+        "    static constexpr std::size_t kGeneratedUnitFastCapacity = 2048u;"
+        rt_hdr "${rt_hdr}")
+    string(REPLACE "${rt_loop_anchor}"
+        "    [[nodiscard]] PSPRECOMP_RUNTIME_FORCEINLINE bool loop_backedge(AllegrexContext &ctx, std::uint32_t target) {"
+        rt_hdr "${rt_hdr}")
+    string(REPLACE "${rt_dg_orig}"
+        "        ++chain_depth_;"
+        rt_hdr "${rt_hdr}")
+    string(REPLACE "${rt_dg_end}"
+        "        --chain_depth_;\n        if (chain_context_invalidated_) {"
+        rt_hdr "${rt_hdr}")
+    file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/runtime.hpp" CONTENT "${rt_hdr}" @ONLY)
+    target_include_directories(psprecomp_core BEFORE PRIVATE "${CMAKE_BINARY_DIR}/d76_inc")
     target_include_directories(PSPNative BEFORE PRIVATE "${CMAKE_BINARY_DIR}/d76_inc")
     if(MSVC)
         set(d76_gen_units "${sources}")
         list(FILTER d76_gen_units INCLUDE REGEX "generated_unit_[0-9]+\\.cpp$")
         if(d76_gen_units)
-            set_source_files_properties(${d76_gen_units} TARGET_DIRECTORY PSPNative PROPERTIES
-                COMPILE_OPTIONS "/O${PSPRECOMP_GENERATED_OPT_LEVEL};/Oi;/Ob0;/bigobj;/GL-"
-                COMPILE_DEFINITIONS "PSPRECOMP_AOT_PRODUCTION_FASTPATHS=1;PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH=1")
+            set(d76_code_units "")
+            set(d76_data_units "")
+            foreach(d76_u IN LISTS d76_gen_units)
+                file(STRINGS "${d76_u}" d76_unsup REGEX "unsupported\\(" LIMIT_COUNT 60)
+                list(LENGTH d76_unsup d76_unsup_n)
+                if(d76_unsup_n GREATER_EQUAL 60)
+                    list(APPEND d76_data_units "${d76_u}")
+                else()
+                    list(APPEND d76_code_units "${d76_u}")
+                endif()
+            endforeach()
+            if(d76_code_units)
+                set_source_files_properties(${d76_code_units} TARGET_DIRECTORY PSPNative PROPERTIES
+                    COMPILE_OPTIONS "/O${PSPRECOMP_GENERATED_OPT_LEVEL};/Oi;/Ob1;/GS-;/bigobj;/GL-"
+                    COMPILE_DEFINITIONS "PSPRECOMP_AOT_PRODUCTION_FASTPATHS=1;PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH=1")
+            endif()
+            if(d76_data_units)
+                # Disassembled read-only data regions contain hundreds of unsupported()
+                # stubs and irreducible gotos that cause MSVC /O2 /Ob1 to stall for minutes.
+                set_source_files_properties(${d76_data_units} TARGET_DIRECTORY PSPNative PROPERTIES
+                    COMPILE_OPTIONS "/O1;/Oi;/Ob0;/GS-;/bigobj;/GL-"
+                    COMPILE_DEFINITIONS "PSPRECOMP_AOT_PRODUCTION_FASTPATHS=1;PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH=1")
+            endif()
         endif()
     endif()
 endfunction()

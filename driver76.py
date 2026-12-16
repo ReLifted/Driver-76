@@ -96,7 +96,7 @@ def build(jobs):
     # Generate in isolation so a failed run cannot leave partial input for CMake.
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         new = Path(tmp) / "gen"
-        execute(tools / "psp_recomp.exe", BOOT, "--auto", new, base, "0x8000")
+        execute(tools / "psp_recomp.exe", BOOT, "--auto", new, base, "0x1000")
         if not (new / "generated_registry.cpp").is_file():
             raise ValueError("Failed to generate the recompiled function registry.")
         generated.mkdir(exist_ok=True)
@@ -115,7 +115,7 @@ def build(jobs):
         execute(sys.executable, RECOMP / "tools/pspport/fetch_ffmpeg.py")
     compile_target(BUILD / "native", jobs, ["PSPNative"], "-DPSPRECOMP_PROFILE=generic",
                    f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
-                   "-DPSPRECOMP_GENERATED_OPT_LEVEL=1",
+                   "-DPSPRECOMP_GENERATED_OPT_LEVEL=2",
                    f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
     build_launcher(jobs)
     print(f"Build completed: {EXE}")
