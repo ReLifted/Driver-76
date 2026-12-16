@@ -219,7 +219,7 @@ function(driver76_batch_renderer code)
                            commands, transform, vertex, error)) return false;]=])
     driver76_replace(${code} "${bbox_loop_anchor}" [=[    const IndexStreamReader bbox_indices =
         make_index_reader(memory, index_address, layout.index_type, count);
-    const bool bbox_fast = !layout.through && layout.morph_count == 1u && layout.weight_type == 0u;
+    const bool bbox_fast = !layout.through && layout.morph_count == 1u && layout.weight_type == 0u && layout.position_type != 0u;
     const std::uint8_t *bbox_raw = (bbox_fast && layout.index_type == 0u)
         ? memory.raw_pointer(vertex_address, static_cast<std::size_t>(count) * layout.stride)
         : nullptr;

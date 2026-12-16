@@ -178,9 +178,15 @@ function(driver76_profile)
             message(FATAL_ERROR "Cannot find GE async guard anchor in vcs_profile.cpp: ${needle}")
         endif()
     endforeach()
+    string(REPLACE "GeState ge_state{};"
+                   "GeState ge_state{};\nGeState d76_clean_ge_state{};\nbool d76_has_clean_ge_state{};" host "${host}")
+    string(REPLACE "    ge_state = GeState{};"
+                   "    ge_state = GeState{};\n    d76_has_clean_ge_state = false;" host "${host}")
     string(REPLACE "${ge_async_exec_anchor}" [=[        std::vector<GuestCallbackInvocation> callbacks;
         bool ok = false;
         for (;;) {
+            const std::uint64_t d76_async_entry_cmds = local.executed_commands;
+            const GeState d76_async_entry_ge_state = ge_state;
             try {
                 ok = execute_ge_list(*runtime, local, callbacks, task.stall.get());
             } catch (const std::exception &e) {
@@ -191,17 +197,27 @@ function(driver76_profile)
                     local.state = GeListState::Error;
                     ok = false;
                 } else {
+                    ge_state = (d76_async_entry_cmds != 0u && d76_has_clean_ge_state)
+                        ? d76_clean_ge_state : d76_async_entry_ge_state;
+                    ++ge_draw_state_revision;
+                    ++ge_lighting_state_revision;
+                    ++ge_camera_state_revision;
+                    local.stack.clear();
                     local.state = GeListState::Completed;
                     restore_ge_list_context(local);
-                    ge_state.offset_address = 0u;
                     (void)append_ge_callback(local, false, local.callback_token, local.pc, callbacks);
                     ok = true;
                 }
             } catch (...) {
                 vcs::runtime_log_error("ge-async-exception", "unknown non-std exception on GE worker thread");
+                ge_state = (d76_async_entry_cmds != 0u && d76_has_clean_ge_state)
+                    ? d76_clean_ge_state : d76_async_entry_ge_state;
+                ++ge_draw_state_revision;
+                ++ge_lighting_state_revision;
+                ++ge_camera_state_revision;
+                local.stack.clear();
                 local.state = GeListState::Completed;
                 restore_ge_list_context(local);
-                ge_state.offset_address = 0u;
                 (void)append_ge_callback(local, false, local.callback_token, local.pc, callbacks);
                 ok = true;
             }
@@ -246,9 +262,8 @@ function(driver76_profile)
     string(REPLACE "${ge_loop_start}" [=[    static const bool d76_strict_ge = std::getenv("PSPRECOMP_STRICT_GE") != nullptr;
     static std::uint32_t d76_ge_recover_logs = 0u;
     static std::uint32_t d76_ge_consecutive_aborts = 0u;
-    const std::uint32_t d76_saved_fbp = ge_state.commands[0x9Cu];
-    const std::uint32_t d76_saved_fbw = ge_state.commands[0x9Du];
-    const std::uint32_t d76_saved_base = ge_state.commands[kGeCommandBase];
+    const std::uint64_t d76_entry_cmds = list.executed_commands;
+    const GeState d76_entry_ge_state = ge_state;
     std::uint32_t d76_prev_pc = 0u;
     std::uint32_t d76_prev_op = 0u;
     std::uint32_t d76_prev_base = 0u;
@@ -265,11 +280,15 @@ function(driver76_profile)
             vcs::runtime_log_error("ge-recover", msg);
         }
         if (!d76_strict_ge && ++d76_ge_consecutive_aborts < 64u) {
-            ge_state.commands[0x9Cu] = d76_saved_fbp;
-            ge_state.commands[0x9Du] = d76_saved_fbw;
-            ge_state.commands[kGeCommandBase] = d76_saved_base;
-            ge_state.offset_address = 0u;
+            // Restore the full GE register file and transform state from the
+            // last clean list boundary so garbage commands executed before the
+            // invalid PC (e.g. MINZ/MAXZ 0xD6/0xD7, FFACE 0x9B, stencil, masks,
+            // or matrices) cannot permanently poison subsequent frames.
+            ge_state = (d76_entry_cmds != 0u && d76_has_clean_ge_state)
+                ? d76_clean_ge_state : d76_entry_ge_state;
             ++ge_draw_state_revision;
+            ++ge_lighting_state_revision;
+            ++ge_camera_state_revision;
             list.stack.clear();
             list.state = GeListState::Completed;
             restore_ge_list_context(list);
@@ -318,7 +337,7 @@ function(driver76_profile)
     string(REPLACE "${ge_sig_call_ovf}" "                        return d76_abort_corrupted_list(\"GE SIGNAL CALL stack overflow\");" host "${host}")
     string(REPLACE "${ge_sig_ret_empty}" "                        return d76_abort_corrupted_list(\"GE SIGNAL RET with empty stack\");" host "${host}")
     string(REPLACE "${ge_sig_bad}" "                    return d76_abort_corrupted_list(\"Unsupported GE SIGNAL behavior \" + std::to_string(behavior));" host "${host}")
-    string(REPLACE "${ge_finish_ok}" "                d76_ge_consecutive_aborts = 0u;\n                list.pc = next_pc;\n                log_ge_histogram(list);\n                return true;" host "${host}")
+    string(REPLACE "${ge_finish_ok}" "                if (list.state == GeListState::Completed) {\n                    d76_clean_ge_state = ge_state;\n                    d76_has_clean_ge_state = true;\n                }\n                d76_ge_consecutive_aborts = 0u;\n                list.pc = next_pc;\n                log_ge_histogram(list);\n                return true;" host "${host}")
     string(REPLACE "${ge_cmd_limit}" "    return d76_abort_corrupted_list(\"GE display list exceeded command safety limit\");" host "${host}")
     string(REPLACE "${ge_step_end}" [=[        d76_prev_pc = op_pc;
         d76_prev_op = op;
@@ -418,14 +437,27 @@ function(driver76_profile)
     string(REPLACE "            record.delay_until_us = 100u;"
                    "            record.delay_until_us = 100u;\n            d76_next_deadline_us = 0u;" host "${host}")
     string(REPLACE "    thread_table = ThreadTable{};"
-                   "    thread_table = ThreadTable{};\n    d76_next_deadline_us = 0u;" host "${host}")
+                   "    thread_table = ThreadTable{};\n    d76_next_deadline_us = 0u;\n    d76_cpu_intr_enabled = true;" host "${host}")
+    string(REPLACE "std::uint64_t next_synthetic_vblank_us = 0u;"
+                   "std::uint64_t next_synthetic_vblank_us = 0u;\nbool d76_cpu_intr_enabled = true;" host "${host}")
+    string(REPLACE "    runtime.register_hle(\"Kernel_Library\", 0x092968F4u, // sceKernelCpuSuspendIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { ctx.set_gpr(2, 1u); });\n    runtime.register_hle(\"Kernel_Library\", 0x5F10D406u, // sceKernelCpuResumeIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { set_success(ctx); });\n    runtime.register_hle(\"Kernel_Library\", 0x3B84732Du, // sceKernelCpuResumeIntrWithSync\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { set_success(ctx); });"
+                   "    runtime.register_hle(\"Kernel_Library\", 0x092968F4u, // sceKernelCpuSuspendIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            ctx.set_gpr(2, d76_cpu_intr_enabled ? 1u : 0u);\n            d76_cpu_intr_enabled = false;\n        });\n    runtime.register_hle(\"Kernel_Library\", 0x5F10D406u, // sceKernelCpuResumeIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            d76_cpu_intr_enabled = (ctx.gpr[4] != 0u);\n            set_success(ctx);\n        });\n    runtime.register_hle(\"Kernel_Library\", 0x3B84732Du, // sceKernelCpuResumeIntrWithSync\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            d76_cpu_intr_enabled = (ctx.gpr[4] != 0u);\n            set_success(ctx);\n        });" host "${host}")
     set(starve_anchor "void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    promote_expired_delays();\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;")
     string(FIND "${host}" "${starve_anchor}" st_pos)
     if(st_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find vcs_starvation_tick in vcs_profile.cpp")
     endif()
+    string(REPLACE "    return std::max(60u, configured_game_frame_rate());"
+                   "    const std::uint32_t rate = configured_game_frame_rate();\n    if (rate == 0u) return 300u;\n    return std::max(60u, rate);" host "${host}")
+    string(REPLACE "    next_synthetic_vblank_us = (virtual_time_us / period + 1u) * period;\n    ++display_vblank_index;\n    if (!present_vblank_frame(rt, ctx)) return true;"
+                   "    ++display_vblank_index;\n    if (!present_vblank_frame(rt, ctx)) return true;\n    next_synthetic_vblank_us = (virtual_time_us / period + 1u) * period;" host "${host}")
+    string(REPLACE "            const std::uint64_t cap = virtual_vblank_period_us() * 4u;"
+                   "            const std::uint64_t cap = std::max<std::uint64_t>(virtual_vblank_period_us() * 4u, 33366u);" host "${host}")
+    string(REPLACE "    starvation_tick_microseconds = std::max<std::uint64_t>(1u, interval / 4u);"
+                   "    const std::uint64_t d76_tick_div = (configured_game_frame_rate() == 0u) ? 16u : 8u;\n    const std::uint64_t d76_default_tick_us = std::max<std::uint64_t>(1u, interval / d76_tick_div);\n    starvation_tick_microseconds = std::max<std::uint64_t>(1u, parse_environment_u64(\"PSPRECOMP_TIME_TICK_US\", d76_default_tick_us));"
+                   host "${host}")
     string(REPLACE "${starve_anchor}"
-        "void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n    if (thread_table.continuations.empty()) return;\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;"
+        "void vcs_starvation_tick(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n    // Fire synthetic VBlank immediately when its period elapses instead of\n    // waiting for an unrelated audio thread's sceKernelDelayThread (~11.6 ms).\n    if (d76_cpu_intr_enabled && virtual_time_us >= next_synthetic_vblank_us &&\n        fire_synthetic_vblank(runtime, ctx, true)) {\n        ++psprecomp::g_runtime_thread_switch_generation_fast;\n        return;\n    }\n    if (thread_table.continuations.empty()) return;\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;"
         host "${host}")
 
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Driver76Strips.cmake")
@@ -736,9 +768,10 @@ function(driver76_profile)
     set(cfg_anchor "section == \"simulate hdr\") {")
     set(cfg_ctrl_anchor "    if (key == \"invertcameray\") {")
     set(cfg_disp_anchor "    if (key == \"showfps\" || key == \"fpscounter\") {")
+    set(cfg_fps_anchor "    if (key == \"framerate\" || key == \"fps\" || key == \"targetfps\") {\n        std::uint32_t frame_rate = 0u;\n        if (!parse_u32(value, 30u, 240u, frame_rate) ||\n            (frame_rate != 30u && frame_rate != 60u && frame_rate != 120u &&\n             frame_rate != 200u && frame_rate != 240u)) {\n            warning(config, line, \"Timing.FrameRate expects 30, 60, 120, 200 or 240\");\n            return;\n        }\n        config.timing.frame_rate = frame_rate;\n        return;\n    }")
     set(cfg_surf_anchor "        return {static_cast<std::uint32_t>(std::max(320, GetSystemMetrics(SM_CXSCREEN))),\n                static_cast<std::uint32_t>(std::max(180, GetSystemMetrics(SM_CYSCREEN)))};")
     set(cfg_int_anchor "        return {static_cast<std::uint32_t>(std::max(480, GetSystemMetrics(SM_CXSCREEN))),\n                static_cast<std::uint32_t>(std::max(272, GetSystemMetrics(SM_CYSCREEN)))};")
-    foreach(needle IN ITEMS "${cfg_anchor}" "${cfg_ctrl_anchor}" "${cfg_disp_anchor}" "${cfg_surf_anchor}" "${cfg_int_anchor}")
+    foreach(needle IN ITEMS "${cfg_anchor}" "${cfg_ctrl_anchor}" "${cfg_disp_anchor}" "${cfg_fps_anchor}" "${cfg_surf_anchor}" "${cfg_int_anchor}")
         string(FIND "${cfg_src}" "${needle}" cfg_pos)
         if(cfg_pos EQUAL -1)
             message(FATAL_ERROR "Cannot find anchor in vcs_config.cpp: ${needle}")
@@ -753,6 +786,9 @@ function(driver76_profile)
         cfg_src "${cfg_src}")
     string(REPLACE "${cfg_disp_anchor}"
         "    if (key == \"monitor\" || key == \"display\") {\n        char *end = nullptr;\n        const long idx = std::strtol(trim_copy(value).c_str(), &end, 10);\n        if (end != nullptr && *end == 0 && idx >= -1 && idx <= 64) g_d76_monitor_index = static_cast<int>(idx);\n        return;\n    }\n${cfg_disp_anchor}"
+        cfg_src "${cfg_src}")
+    string(REPLACE "${cfg_fps_anchor}"
+        "    if (key == \"framerate\" || key == \"fps\" || key == \"targetfps\") {\n        const std::string low = lowercase_copy(trim_copy(value));\n        if (low == \"0\" || low == \"unlimited\" || low == \"uncapped\" || low == \"off\") {\n            config.timing.frame_rate = 0u;\n            return;\n        }\n        std::uint32_t frame_rate = 0u;\n        if (!parse_u32(value, 30u, 240u, frame_rate) ||\n            (frame_rate != 30u && frame_rate != 60u && frame_rate != 120u &&\n             frame_rate != 200u && frame_rate != 240u)) {\n            warning(config, line, \"Timing.FrameRate expects 0 (Unlimited), 30, 60, 120, 200 or 240\");\n            return;\n        }\n        config.timing.frame_rate = frame_rate;\n        return;\n    }"
         cfg_src "${cfg_src}")
     string(REPLACE "${cfg_surf_anchor}"
         "        const d76::MonitorInfo m = d76::resolve_monitor(d76_selected_monitor_index());\n        return {static_cast<std::uint32_t>(std::max(320, m.width())),\n                static_cast<std::uint32_t>(std::max(180, m.height()))};"
