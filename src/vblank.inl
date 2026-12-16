@@ -24,6 +24,7 @@ bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ct
     ge_gpu_backend_set_display_framebuffer(display_state.frame_buffer);
     project2dfx_render_frame(
         rt.memory(), ctx.gpr[28], display_vblank_index, display_state.frame_buffer);
+    d76_achievements_poll_live(rt);
     fps_overlay_render_frame(display_state.frame_buffer);
     display_window_set_aspect_lock(
         !movie_output_buffers.empty() &&

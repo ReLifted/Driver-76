@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "disc_setup.hpp"
 #include "save_slots.hpp"
+#include "../src/achievements.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -271,6 +272,140 @@ int main() {
         // Delete custom slot cleanly.
         assert(d76::delete_save_slot(bin_dir, dup.id, err));
         assert(!std::filesystem::exists(dup.path));
+    }
+
+    // 6. Local achievements: save parsing, progression milestones, monotonic persistence,
+    //    slot duplication, and retroactive sync with existing ULES00740 save files.
+    {
+        // Reject all-zero uninitialized buffer (guards live RAM polling before profile load).
+        std::vector<std::uint8_t> raw(d76::kSaveDataSize, 0u);
+        d76::SaveProgress p{};
+        assert(!d76::parse_save_progress(raw.data(), raw.size(), p));
+
+        auto make_blank_save = [&](const std::string &name) {
+            std::vector<std::uint8_t> buf(d76::kSaveDataSize, 0u);
+            for (std::size_t i = 0u; i < name.size() && i < 19u; ++i) {
+                buf[i * 2u] = static_cast<std::uint8_t>(name[i]);
+            }
+            for (std::size_t i = 0u; i < d76::kGarageSlotCount; ++i) {
+                const std::size_t off = d76::kOffGarageSlots + i * d76::kGarageSlotStride;
+                write_u32_le(buf, off, 2u);
+                write_u32_le(buf, off + 4u, d76::kGarageEmptyVehId);
+            }
+            return buf;
+        };
+
+        // Fresh profile: only FirstProfile unlocks.
+        auto fresh = make_blank_save("Ray76");
+        assert(d76::parse_save_progress(fresh.data(), fresh.size(), p));
+        assert(p.valid && p.profile_name == "Ray76");
+        assert(p.story_missions_completed == 0u && p.chapters_completed == 0u && !p.story_completed);
+        assert(p.garage_vehicles == 0u && p.stars_collected == 0u && p.cash == 0u);
+
+        d76::AchievementStore store{};
+        std::vector<d76::AchievementId> newly;
+        assert(d76::evaluate_and_unlock(p, store, &newly, "2026-12-16 12:00:00") == 1u);
+        assert(newly.size() == 1u && newly[0] == d76::AchievementId::FirstProfile);
+
+        // First mission + Chapter 1 complete + cash $10,000 + 5 garage cars + 10 stars + 25 side jobs + story complete.
+        auto progressed = make_blank_save("Ray76");
+        write_u32_le(progressed, d76::kOffCurrentChapter, 1u);
+        write_u32_le(progressed, d76::kOffChapterMissions, 1u); // Ch 1 mission 1
+        assert(d76::parse_save_progress(progressed.data(), progressed.size(), p));
+        assert(p.story_missions_completed == 1u && p.chapters_completed == 0u);
+        newly.clear();
+        assert(d76::evaluate_and_unlock(p, store, &newly, "2026-12-16 12:05:00") == 1u);
+        assert(newly[0] == d76::AchievementId::FirstMission);
+
+        // Advance to Chapter 2 (Chapter 1 finished = 4 missions) + $12,000 cash.
+        write_u32_le(progressed, d76::kOffCurrentChapter, 2u);
+        write_u32_le(progressed, d76::kOffChapterMissions, 0u);
+        write_u32_le(progressed, d76::kOffPlayerCash, 12000u);
+        assert(d76::parse_save_progress(progressed.data(), progressed.size(), p));
+        assert(p.chapters_completed == 1u && p.story_missions_completed == 4u && p.cash == 12000u);
+        newly.clear();
+        assert(d76::evaluate_and_unlock(p, store, &newly, "2026-12-16 12:10:00") == 2u);
+        assert(store.is_unlocked(d76::AchievementId::Chapter1Complete));
+        assert(store.is_unlocked(d76::AchievementId::Cash10000));
+
+        // Spend cash down to $200 and persist -> Cash10000 must stay unlocked (monotonic).
+        const auto ach_root = tmp / "ach_slot_test";
+        std::filesystem::create_directories(ach_root / "ULES00740001", ec);
+        write_u32_le(progressed, d76::kOffPlayerCash, 200u);
+        {
+            std::ofstream sf(ach_root / "ULES00740001" / "00000000.000", std::ios::binary);
+            sf.write(reinterpret_cast<const char *>(progressed.data()), static_cast<std::streamsize>(progressed.size()));
+        }
+        assert(d76::save_achievement_store(d76::achievements_file_path(ach_root), store));
+
+        d76::AchievementStore synced{};
+        d76::SaveProgress latest{};
+        newly.clear();
+        assert(d76::sync_achievements_for_save_root(ach_root, synced, latest, &newly));
+        assert(newly.empty());
+        assert(synced.is_unlocked(d76::AchievementId::Cash10000));
+        assert(synced.unlocked_count() == 4u);
+
+        // Endgame save unlocks all 18 achievements retroactively in one sync.
+        auto endgame = make_blank_save("King76");
+        write_u32_le(endgame, d76::kOffCurrentChapter, 6u);
+        endgame[d76::kOffStoryCompleted] = 1u;
+        for (std::size_t i = 0u; i < 25u; ++i) endgame[d76::kOffSideMissions + i] = 1u;
+        endgame[d76::kOffSidePerfect] = 1u;
+        endgame[d76::kOffGameUnlockables] = 1u;
+        for (std::size_t i = 1u; i <= 5u; ++i) {
+            write_u32_le(endgame, d76::kOffGarageSlots + i * d76::kGarageSlotStride + 4u, static_cast<std::uint32_t>(10u + i));
+        }
+        write_u32_le(endgame, d76::kOffPlayerCash, 50000u);
+        endgame[d76::kOffStarsCollected] = 15u;
+
+        const auto end_root = tmp / "ach_endgame";
+        std::filesystem::create_directories(end_root / "ULES00740001", ec);
+        {
+            std::ofstream sf(end_root / "ULES00740001" / "00000000.000", std::ios::binary);
+            sf.write(reinterpret_cast<const char *>(endgame.data()), static_cast<std::streamsize>(endgame.size()));
+        }
+        d76::AchievementStore end_store{};
+        newly.clear();
+        assert(d76::sync_achievements_for_save_root(end_root, end_store, latest, &newly));
+        assert(latest.valid && latest.story_missions_completed == 26u && latest.chapters_completed == 6u);
+        assert(newly.size() == d76::kAchievementCount);
+        assert(end_store.unlocked_count() == d76::kAchievementCount);
+        assert(std::filesystem::is_regular_file(end_root / "achievements.ini"));
+
+        // Duplicating a save slot must also copy its achievements.ini.
+        const auto dup_bin = tmp / "dup_ach_bin";
+        std::filesystem::create_directories(dup_bin / "SAVEDATA" / "ULES00740001", ec);
+        std::filesystem::copy_file(end_root / "ULES00740001" / "00000000.000",
+                                   dup_bin / "SAVEDATA" / "ULES00740001" / "00000000.000", ec);
+        std::filesystem::copy_file(end_root / "achievements.ini",
+                                   dup_bin / "SAVEDATA" / "achievements.ini", ec);
+        auto dup_slots = d76::list_save_slots(dup_bin, "King76");
+        d76::SaveSlot cloned{};
+        std::string err;
+        assert(d76::duplicate_save_slot(dup_bin, dup_slots[0], "Cloned Run", cloned, err));
+        assert(std::filesystem::is_regular_file(cloned.path / "achievements.ini"));
+
+        // Real existing save verification (copied to temp dir so workspace save is untouched).
+        const auto real_save = std::filesystem::current_path() / "build" / "native" / "bin" / "SAVEDATA" / "ULES00740001" / "00000000.000";
+        if (std::filesystem::is_regular_file(real_save, ec)) {
+            const auto real_tmp = tmp / "real_existing_save";
+            std::filesystem::create_directories(real_tmp / "ULES00740001", ec);
+            std::filesystem::copy_file(real_save, real_tmp / "ULES00740001" / "00000000.000", ec);
+            d76::AchievementStore real_store{};
+            d76::SaveProgress real_prog{};
+            newly.clear();
+            assert(d76::sync_achievements_for_save_root(real_tmp, real_store, real_prog, &newly));
+            assert(real_prog.valid && !real_prog.profile_name.empty());
+            assert(real_store.is_unlocked(d76::AchievementId::FirstProfile));
+            if (real_prog.story_missions_completed >= 1u) {
+                assert(real_store.is_unlocked(d76::AchievementId::FirstMission));
+            }
+            // Second sync must be idempotent (0 newly unlocked).
+            newly.clear();
+            assert(d76::sync_achievements_for_save_root(real_tmp, real_store, real_prog, &newly));
+            assert(newly.empty());
+        }
     }
 
     std::filesystem::remove_all(tmp, ec);

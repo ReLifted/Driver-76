@@ -15,6 +15,9 @@
 namespace vcs {
 int d76_controls_overlay_context() noexcept;
 bool d76_controls_overlay_visible() noexcept;
+bool d76_achievement_toast_active() noexcept;
+bool d76_achievement_toast_snapshot(std::string &header, std::string &title,
+                                    std::string &subtitle, float &alpha) noexcept;
 } // namespace vcs
 
 namespace {
@@ -84,11 +87,15 @@ std::array<std::uint8_t, 7> d76_font_rows(char raw) noexcept {
     case '?': return {0x0Eu, 0x11u, 0x01u, 0x02u, 0x04u, 0x00u, 0x04u};
     case '>': return {0x10u, 0x08u, 0x04u, 0x02u, 0x04u, 0x08u, 0x10u};
     case '<': return {0x02u, 0x04u, 0x08u, 0x10u, 0x08u, 0x04u, 0x02u};
-    // Special PlayStation button glyph codes (1..4):
+    case '\'': return {0x04u, 0x04u, 0x08u, 0x00u, 0x00u, 0x00u, 0x00u};
+    case '$': return {0x04u, 0x0Fu, 0x14u, 0x0Eu, 0x05u, 0x1Eu, 0x04u};
+    case '*': return {0x04u, 0x04u, 0x1Fu, 0x0Eu, 0x0Eu, 0x1Bu, 0x11u};
+    // Special PlayStation button glyph codes (1..4) and Trophy/Star badge (5):
     case '\x01': return {0x11u, 0x1Bu, 0x0Eu, 0x04u, 0x0Eu, 0x1Bu, 0x11u}; // Cross (X)
     case '\x02': return {0x0Eu, 0x11u, 0x11u, 0x11u, 0x11u, 0x11u, 0x0Eu}; // Circle (O)
     case '\x03': return {0x1Fu, 0x11u, 0x11u, 0x11u, 0x11u, 0x11u, 0x1Fu}; // Square ([])
     case '\x04': return {0x04u, 0x04u, 0x0Au, 0x0Au, 0x11u, 0x11u, 0x1Fu}; // Triangle (/\)
+    case '\x05': return {0x1Fu, 0x1Fu, 0x0Eu, 0x04u, 0x04u, 0x0Eu, 0x1Fu}; // Trophy badge
     default:  return {0u, 0u, 0u, 0u, 0u, 0u, 0u};
     }
 }
@@ -416,6 +423,114 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         draw.blend_equation = 0u;
         draw.blend_source_factor = 2u;
         draw.blend_dest_factor = 3u;
+        draw.vertex_count = static_cast<std::uint32_t>(fg_verts.size());
+        vcs::ge_gpu_backend_accumulate_color_triangles(draw, fg_verts);
+    }
+}
+
+void d76_render_achievement_toast(const vcs::GeGpuDrawDescriptor &base_draw) noexcept {
+    std::string header, title, subtitle;
+    float alpha = 0.0f;
+    if (!vcs::d76_achievement_toast_snapshot(header, title, subtitle, alpha)) return;
+    if (alpha <= 0.01f) return;
+
+    const auto scale_a = [&](std::uint8_t base_a) noexcept -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(static_cast<int>(base_a * alpha + 0.5f), 0, 255));
+    };
+
+    const std::uint32_t cGold  = d76_rgba(255, 206, 84,  scale_a(255));
+    const std::uint32_t cAmber = d76_rgba(230, 145, 25,  scale_a(240));
+    const std::uint32_t cRed   = d76_rgba(178, 34,  34,  scale_a(210));
+    const std::uint32_t cWhite = d76_rgba(248, 245, 238, scale_a(255));
+    const std::uint32_t cSub   = d76_rgba(205, 198, 185, scale_a(240));
+    const std::uint32_t cBg    = d76_rgba(18,  14,  14,  scale_a(220));
+    const std::uint32_t cShad  = d76_rgba(0,   0,   0,   scale_a(200));
+
+    if (subtitle.size() > 44u) subtitle.resize(44u);
+
+    static thread_local std::vector<vcs::GeGpuVertex> bg_verts;
+    static thread_local std::vector<vcs::GeGpuVertex> fg_verts;
+    bg_verts.clear();
+    fg_verts.clear();
+
+    const float sc_hdr = 0.50f;
+    const float sc_ttl = 0.68f;
+    const float sc_sub = 0.44f;
+
+    std::vector<D76OvSpan> hdr_spans{{"\x05 ", cGold}, {header, cAmber}};
+    std::vector<D76OvSpan> ttl_spans{{title, cWhite}};
+    std::vector<D76OvSpan> sub_spans{{subtitle, cSub}};
+
+    const float w_hdr = d76_ov_measure(hdr_spans, sc_hdr);
+    const float w_ttl = d76_ov_measure(ttl_spans, sc_ttl);
+    const float w_sub = d76_ov_measure(sub_spans, sc_sub);
+    const float content_w = std::max({w_hdr, w_ttl, w_sub, 110.0f});
+
+    const float pad_x = 5.0f;
+    const float pad_y = 3.2f;
+    const float box_w = std::min(content_w + pad_x * 2.0f, 340.0f);
+    const float box_h = pad_y * 2.0f + 7.0f * sc_hdr + 2.2f + 7.0f * sc_ttl + 2.2f + 7.0f * sc_sub;
+    const float bx = std::clamp(240.0f - box_w * 0.5f, 4.0f, 476.0f - box_w);
+    const float slide_offset = (1.0f - alpha) * 4.0f;
+    const float by = 7.0f - slide_offset;
+
+    d76_ov_quad(bg_verts, bx, by, bx + box_w, by + box_h, cBg);
+    d76_ov_quad(bg_verts, bx, by, bx + box_w, by + 1.0f, cAmber);
+    d76_ov_quad(bg_verts, bx, by + box_h - 0.8f, bx + box_w, by + box_h, cRed);
+    d76_ov_quad(bg_verts, bx, by, bx + 1.2f, by + box_h, cGold);
+
+    auto draw_spans_tinted = [&](const std::vector<D76OvSpan> &spans, float x, float y, float scale) {
+        float pen = x;
+        for (const auto &s : spans) {
+            for (char ch : s.text) {
+                if (ch != ' ') {
+                    d76_ov_glyph(fg_verts, ch, pen + 0.6f * scale, y + 0.6f * scale, scale, cShad);
+                    d76_ov_glyph(fg_verts, ch, pen, y, scale, s.color);
+                }
+                pen += 6.0f * scale;
+            }
+        }
+    };
+
+    float cy = by + pad_y;
+    draw_spans_tinted(hdr_spans, bx + pad_x, cy, sc_hdr);
+    cy += 7.0f * sc_hdr + 2.2f;
+    draw_spans_tinted(ttl_spans, bx + pad_x, cy, sc_ttl);
+    cy += 7.0f * sc_ttl + 2.2f;
+    draw_spans_tinted(sub_spans, bx + pad_x, cy, sc_sub);
+
+    vcs::GeGpuDrawDescriptor draw = base_draw;
+    draw.primitive = 3u;
+    draw.vertex_type = 0u;
+    draw.through = true;
+    draw.widescreen_hud = false;
+    draw.texture_enabled = false;
+    draw.texture_address = 0u;
+    draw.texture_format = 0u;
+    draw.texture_content_signature = 0u;
+    draw.texture_use_alpha = false;
+    draw.texture_double_color = false;
+    draw.color_write_mask = 0u;
+    draw.alpha_test_enabled = false;
+    draw.depth_test_enabled = false;
+    draw.depth_write_enabled = false;
+    draw.stencil_test_enabled = false;
+    draw.fog_enabled = false;
+    draw.clear_mode = false;
+    draw.scissor_x0 = 0;
+    draw.scissor_y0 = 0;
+    draw.scissor_x1 = 479;
+    draw.scissor_y1 = 271;
+    draw.blend_enabled = true;
+    draw.blend_equation = 0u;
+    draw.blend_source_factor = 2u;
+    draw.blend_dest_factor = 3u;
+
+    if (!bg_verts.empty()) {
+        draw.vertex_count = static_cast<std::uint32_t>(bg_verts.size());
+        vcs::ge_gpu_backend_accumulate_color_triangles(draw, bg_verts);
+    }
+    if (!fg_verts.empty()) {
         draw.vertex_count = static_cast<std::uint32_t>(fg_verts.size());
         vcs::ge_gpu_backend_accumulate_color_triangles(draw, fg_verts);
     }

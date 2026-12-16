@@ -9,13 +9,14 @@ function(driver76_profile)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}"
         "${src}/driver76.inl" "${src}/psmf.inl" "${src}/movies.inl" "${src}/audio.inl"
         "${src}/profile_name.inl" "${src}/vblank.inl" "${src}/savedata.inl"
-        "${src}/sim_controls_patch.inl")
+        "${src}/sim_controls_patch.inl" "${src}/achievements.hpp" "${src}/achievements_runtime.inl")
     file(READ "${original}" host)
     file(READ "${src}/driver76.inl" driver)
     file(READ "${src}/psmf.inl" psmf)
     file(READ "${src}/sim_controls_patch.inl" sim_controls_patch)
+    file(READ "${src}/achievements_runtime.inl" achievements_runtime)
     string(REPLACE "#include \"vcs_camera_input.hpp\""
-        "#include \"vcs_camera_input.hpp\"\n#include \"vcs_fps_overlay.hpp\"\n#include \"vcs_runtime_log.hpp\"\nnamespace vcs { void d76_note_savedata_activity() noexcept; bool d76_wait_while_unfocused() noexcept; }"
+        "#include \"vcs_camera_input.hpp\"\n#include \"vcs_fps_overlay.hpp\"\n#include \"vcs_runtime_log.hpp\"\n#include \"${src}/achievements.hpp\"\nnamespace vcs { void d76_note_savedata_activity() noexcept; bool d76_wait_while_unfocused() noexcept; }"
         host "${host}")
     set(anchor "static const auto tick_now = current_tick;")
     string(FIND "${host}" "${anchor}" pos)
@@ -370,8 +371,73 @@ function(driver76_profile)
     if(sd_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find execute_savedata_operation directory lookup in PSPRecomp host")
     endif()
+    set(sd_exec_sig "std::uint32_t execute_savedata_operation(psprecomp::Runtime &runtime, std::uint32_t parameter_address) {")
+    set(sd_load_anchor "        return load_savedata_file(runtime, parameter_address, data_path, false);")
+    set(sd_save_anchor "        return save_savedata_file(runtime, parameter_address, data_path, false);")
+    set(sd_wsec_anchor "        return save_savedata_file(runtime, parameter_address, data_path, true);")
+    set(sd_rsec_anchor "        return load_savedata_file(runtime, parameter_address, data_path, true);")
+    set(disc_stats_anchor "void report_disc_read_stats() {")
+    foreach(needle IN ITEMS "${sd_exec_sig}" "${sd_load_anchor}" "${sd_save_anchor}" "${sd_wsec_anchor}" "${sd_rsec_anchor}" "${disc_stats_anchor}")
+        string(FIND "${host}" "${needle}" ach_pos)
+        if(ach_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find achievements anchor in vcs_profile.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${sd_exec_sig}" "${achievements_runtime}\n\n${sd_exec_sig}" host "${host}")
     file(READ "${src}/savedata.inl" savedata_inl)
     string(REPLACE "${sd_anchor}" "    vcs::d76_note_savedata_activity();\n${savedata_inl}\n${sd_anchor}" host "${host}")
+    string(REPLACE "${sd_load_anchor}"
+        "        { const std::uint32_t res = load_savedata_file(runtime, parameter_address, data_path, false); if (res == 0u) d76_achievements_on_savedata_file(savedata_root(runtime), data_path); return res; }"
+        host "${host}")
+    string(REPLACE "${sd_save_anchor}"
+        "        { const std::uint32_t res = save_savedata_file(runtime, parameter_address, data_path, false); if (res == 0u) d76_achievements_on_savedata_file(savedata_root(runtime), data_path); return res; }"
+        host "${host}")
+    string(REPLACE "${sd_wsec_anchor}"
+        "        { const std::uint32_t res = save_savedata_file(runtime, parameter_address, data_path, true); if (res == 0u) d76_achievements_on_savedata_file(savedata_root(runtime), data_path); return res; }"
+        host "${host}")
+    string(REPLACE "${sd_rsec_anchor}"
+        "        { const std::uint32_t res = load_savedata_file(runtime, parameter_address, data_path, true); if (res == 0u) d76_achievements_on_savedata_file(savedata_root(runtime), data_path); return res; }"
+        host "${host}")
+    string(REPLACE "${disc_stats_anchor}" [=[bool d76_achievement_toast_active() noexcept {
+    return d76_achievements_runtime().toast_active.load(std::memory_order_acquire);
+}
+
+bool d76_achievement_toast_snapshot(std::string &header, std::string &title,
+                                    std::string &subtitle, float &alpha) noexcept {
+    auto &rt = d76_achievements_runtime();
+    if (!rt.toast_active.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> lock(rt.mutex);
+    const auto now = std::chrono::steady_clock::now();
+    constexpr float kTotalSec = 4.2f;
+    constexpr float kFadeInSec = 0.25f;
+    constexpr float kFadeOutSec = 0.50f;
+    while (rt.has_active && !rt.queue.empty()) {
+        const float elapsed = std::chrono::duration<float>(now - rt.active_started).count();
+        if (elapsed >= kTotalSec) {
+            rt.queue.erase(rt.queue.begin());
+            if (rt.queue.empty()) {
+                rt.has_active = false;
+                rt.toast_active.store(false, std::memory_order_release);
+                return false;
+            }
+            rt.active_started = now;
+            continue;
+        }
+        const auto &cur = rt.queue.front();
+        header = cur.header;
+        title = cur.title;
+        subtitle = cur.subtitle;
+        if (elapsed < kFadeInSec) alpha = std::clamp(elapsed / kFadeInSec, 0.0f, 1.0f);
+        else if (elapsed > kTotalSec - kFadeOutSec) alpha = std::clamp((kTotalSec - elapsed) / kFadeOutSec, 0.0f, 1.0f);
+        else alpha = 1.0f;
+        return true;
+    }
+    rt.has_active = false;
+    rt.toast_active.store(false, std::memory_order_release);
+    return false;
+}
+
+void report_disc_read_stats() {]=] host "${host}")
     string(REPLACE "    case 9u: // AUTODELETE\n    case 10u: // DELETE"
                    "    case 6u: // LISTDELETE\n    case 7u: // DELETE\n    case 9u: // AUTODELETE\n    case 10u: // DELETE" host "${host}")
 

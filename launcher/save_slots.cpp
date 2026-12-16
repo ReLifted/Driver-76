@@ -264,6 +264,12 @@ bool duplicate_save_slot(const std::filesystem::path &bin_dir,
                 }
             }
         }
+        const auto src_ach = source.path / "achievements.ini";
+        if (std::filesystem::is_regular_file(src_ach, ec) && !ec) {
+            std::filesystem::copy_file(src_ach, out_slot.path / "achievements.ini",
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            ec.clear();
+        }
     }
     inspect_slot_saves(out_slot);
     return true;

@@ -10,6 +10,7 @@
 #include "config.hpp"
 #include "disc_setup.hpp"
 #include "save_slots.hpp"
+#include "../src/achievements.hpp"
 #include "../src/monitors.hpp"
 
 #include <algorithm>
@@ -82,6 +83,13 @@ enum ControlId : int {
     IDC_BTN_RESET_KEYS = 510,
     IDC_LABEL_CONTROLS_TIP = 511,
     IDC_BTN_KEY_BASE = 520,
+
+    // Tab 4: Achievements
+    IDC_ACH_HEADER = 560,
+    IDC_ACH_BTN_REFRESH,
+    IDC_ACH_PROGRESS,
+    IDC_ACH_STATS,
+    IDC_ACH_LIST,
 
     // Bottom bar
     IDC_BTN_SAVE = 600,
@@ -266,10 +274,13 @@ struct AppState {
     std::vector<std::wstring> gpus;
     std::vector<std::wstring> monitors;
     std::vector<d76::SaveSlot> save_slots;
+    d76::AchievementStore active_achievements;
+    d76::SaveProgress active_save_progress;
 
     int active_tab = 0;
     int rebinding_idx = -1;
-    std::vector<HWND> tab_controls[4];
+    static constexpr int kTabCount = 5;
+    std::vector<HWND> tab_controls[kTabCount];
     std::atomic<bool> busy{false};
     std::thread worker;
 };
@@ -293,7 +304,7 @@ HWND add_ctrl(AppState &app, int tab, const wchar_t *cls, const wchar_t *text,
                              app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                              GetModuleHandleW(nullptr), nullptr);
     set_font(c, font ? font : app.font_ui);
-    if (tab >= 0 && tab < 4) app.tab_controls[tab].push_back(c);
+    if (tab >= 0 && tab < AppState::kTabCount) app.tab_controls[tab].push_back(c);
     return c;
 }
 
@@ -361,7 +372,7 @@ int resolve_vk_from_keymsg(WPARAM wParam, LPARAM lParam) {
 void show_tab(AppState &app, int tab) {
     if (tab != 3 && app.rebinding_idx >= 0) cancel_rebind(app);
     app.active_tab = tab;
-    for (int t = 0; t < 4; ++t) {
+    for (int t = 0; t < AppState::kTabCount; ++t) {
         const int cmd = (t == tab) ? SW_SHOW : SW_HIDE;
         for (HWND c : app.tab_controls[t]) ShowWindow(c, cmd);
     }
@@ -547,13 +558,96 @@ const d76::SaveSlot *active_save_slot(const AppState &app) {
     return &app.save_slots.front();
 }
 
+void refresh_achievements_ui(AppState &app, bool resync_disk) {
+    const d76::SaveSlot *slot = active_save_slot(app);
+    if (slot && resync_disk) {
+        d76::sync_achievements_for_save_root(slot->path, app.active_achievements, app.active_save_progress);
+    } else if (!slot) {
+        app.active_achievements = d76::AchievementStore{};
+        app.active_save_progress = d76::SaveProgress{};
+    }
+
+    const int lang_idx = d76::language_code_to_index(app.settings.language);
+    const std::size_t unlocked = app.active_achievements.unlocked_count();
+    const int pct = static_cast<int>((unlocked * 100u) / d76::kAchievementCount);
+
+    const std::wstring slot_label = slot ? utf8_to_wide(slot->display_name) : L"Default";
+    const std::wstring hdr = L"Playthrough: " + slot_label + L"   |   " +
+                             std::to_wstring(unlocked) + L" / " +
+                             std::to_wstring(d76::kAchievementCount) +
+                             L" Unlocked (" + std::to_wstring(pct) + L"%)";
+    SetDlgItemTextW(app.hwnd, IDC_ACH_HEADER, hdr.c_str());
+    SendDlgItemMessageW(app.hwnd, IDC_ACH_PROGRESS, PBM_SETPOS, pct, 0);
+
+    std::wstring stats_text;
+    const auto &p = app.active_save_progress;
+    if (p.valid) {
+        stats_text = L"Profile: " + utf8_to_wide(p.profile_name) +
+                     L"  |  Story: " + std::to_wstring(p.story_missions_completed) + L"/" +
+                     std::to_wstring(d76::kTotalStoryMissions) +
+                     L" (Ch " + std::to_wstring(p.current_chapter) + L")" +
+                     L"  |  Side Jobs: " + std::to_wstring(p.side_missions_completed) +
+                     L"  |  Stars: " + std::to_wstring(p.stars_collected) + L"/" +
+                     std::to_wstring(d76::kTotalStars) +
+                     L"  |  Garage: " + std::to_wstring(p.garage_vehicles) +
+                     L"  |  Cash: $" + std::to_wstring(p.cash);
+    } else {
+        stats_text = L"No saved progress yet in this playthrough. Create a profile or load an existing save to sync achievements.";
+    }
+    SetDlgItemTextW(app.hwnd, IDC_ACH_STATS, stats_text.c_str());
+
+    HWND lv = GetDlgItem(app.hwnd, IDC_ACH_LIST);
+    if (!lv) return;
+    SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(lv);
+
+    for (std::size_t i = 0u; i < d76::kAchievementCount; ++i) {
+        const auto id = static_cast<d76::AchievementId>(i);
+        const auto &def = d76::achievement_def(id);
+        const auto &st = app.active_achievements.entries[i];
+
+        std::wstring col_status = st.unlocked ? L"Unlocked" : L"Locked";
+        std::wstring col_title = utf8_to_wide(d76::achievement_title(id, lang_idx));
+        std::wstring col_desc = utf8_to_wide(d76::achievement_desc(id, lang_idx));
+        std::wstring col_prog;
+        if (st.unlocked) {
+            std::string ts = st.unlocked_at;
+            if (ts.size() >= 16u) ts.resize(16u); // "YYYY-MM-DD HH:MM"
+            col_prog = ts.empty() ? L"Completed" : utf8_to_wide(ts);
+        } else {
+            const std::uint32_t cur = std::min(d76::achievement_current_value(id, p), def.target);
+            if (id == d76::AchievementId::Cash10000) {
+                col_prog = L"$" + std::to_wstring(cur) + L" / $" + std::to_wstring(def.target);
+            } else {
+                col_prog = std::to_wstring(cur) + L" / " + std::to_wstring(def.target);
+            }
+        }
+
+        LVITEMW item{};
+        item.mask = LVIF_TEXT;
+        item.iItem = static_cast<int>(i);
+        item.iSubItem = 0;
+        item.pszText = col_status.data();
+        ListView_InsertItem(lv, &item);
+        ListView_SetItemText(lv, static_cast<int>(i), 1, col_title.data());
+        ListView_SetItemText(lv, static_cast<int>(i), 2, col_desc.data());
+        ListView_SetItemText(lv, static_cast<int>(i), 3, col_prog.data());
+    }
+    SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(lv, nullptr, TRUE);
+}
+
 void update_save_slot_info_ui(AppState &app) {
     const d76::SaveSlot *slot = active_save_slot(app);
     if (!slot) return;
+    refresh_achievements_ui(app, true);
     const std::wstring rel = slot->is_default
         ? L"SAVEDATA"
         : (L"SAVEDATA_SLOTS\\" + utf8_to_wide(slot->id));
-    std::wstring info = L"Folder: " + rel + L"   |   Status: " + utf8_to_wide(slot->last_modified_label);
+    const std::size_t ach_n = app.active_achievements.unlocked_count();
+    std::wstring info = L"Folder: " + rel + L"   |   " + utf8_to_wide(slot->last_modified_label) +
+                        L"   |   Achievements: " + std::to_wstring(ach_n) + L"/" +
+                        std::to_wstring(d76::kAchievementCount);
     SetDlgItemTextW(app.hwnd, IDC_LABEL_SAVE_INFO, info.c_str());
     EnableWindow(GetDlgItem(app.hwnd, IDC_BTN_DEL_SAVE), !app.busy.load() && !slot->is_default);
 }
@@ -926,8 +1020,10 @@ void create_ui(AppState &app) {
                                 GetModuleHandleW(nullptr), nullptr);
     set_font(tabs, app.font_ui);
 
-    const wchar_t *tab_names[] = {L"  Play & Disc  ", L"  Graphics  ", L"  Audio  ", L"  Controls  "};
-    for (int i = 0; i < 4; ++i) {
+    const wchar_t *tab_names[] = {
+        L"  Play & Disc  ", L"  Graphics  ", L"  Audio  ", L"  Controls  ", L"  Achievements  "
+    };
+    for (int i = 0; i < AppState::kTabCount; ++i) {
         TCITEMW tie{};
         tie.mask = TCIF_TEXT;
         tie.pszText = const_cast<wchar_t *>(tab_names[i]);
@@ -1059,6 +1155,32 @@ void create_ui(AppState &app) {
              L"Show Controls Overlay in-game (translates PSP buttons & shows active PC controls; F1 toggles live)",
              BS_AUTOCHECKBOX, 34, 438, 628, 24, IDC_CHK_CONTROLS_OVERLAY);
 
+    // ---- Tab 4: Achievements ----
+    add_ctrl(app, 4, L"STATIC", L"", 0, 34, 120, 470, 22, IDC_ACH_HEADER, 0, app.font_bold);
+    add_ctrl(app, 4, L"BUTTON", L"Sync Existing Saves", BS_PUSHBUTTON, 514, 116, 148, 26, IDC_ACH_BTN_REFRESH);
+    HWND ach_prog = add_ctrl(app, 4, PROGRESS_CLASSW, L"", PBS_SMOOTH, 34, 148, 628, 14, IDC_ACH_PROGRESS);
+    SendMessageW(ach_prog, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+    add_ctrl(app, 4, L"STATIC", L"", 0, 34, 168, 628, 20, IDC_ACH_STATS);
+
+    HWND lv = add_ctrl(app, 4, WC_LISTVIEWW, L"",
+                       LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL,
+                       34, 194, 628, 286, IDC_ACH_LIST);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    const struct { const wchar_t *title; int width; } ach_cols[] = {
+        {L"Status",          76},
+        {L"Achievement",    156},
+        {L"Description",    264},
+        {L"Progress / Date",110},
+    };
+    for (int c = 0; c < 4; ++c) {
+        LVCOLUMNW col{};
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        col.pszText = const_cast<wchar_t *>(ach_cols[c].title);
+        col.cx = scale_dpi(app.hwnd, ach_cols[c].width);
+        col.iSubItem = c;
+        ListView_InsertColumn(lv, c, &col);
+    }
+
     // ---- Bottom Action Bar (always visible) ----
     add_ctrl(app, -1, L"BUTTON", L"Save Settings", BS_PUSHBUTTON, 16, 512, 125, 36, IDC_BTN_SAVE);
     add_ctrl(app, -1, L"BUTTON", L"Reset Defaults", BS_PUSHBUTTON, 152, 512, 125, 36, IDC_BTN_RESET);
@@ -1159,7 +1281,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const auto *hdr = reinterpret_cast<const NMHDR *>(lParam);
         if (app && hdr->idFrom == IDC_TABS && hdr->code == TCN_SELCHANGE) {
             const int sel = TabCtrl_GetCurSel(hdr->hwndFrom);
-            if (sel >= 0 && sel < 4) show_tab(*app, sel);
+            if (sel >= 0 && sel < AppState::kTabCount) {
+                if (sel == 4) refresh_achievements_ui(*app, true);
+                show_tab(*app, sel);
+            }
         }
         return 0;
     }
@@ -1279,6 +1404,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetDlgItemTextW(hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(next).c_str());
             return 0;
         }
+        case IDC_COMBO_LANGUAGE: {
+            if (HIWORD(wParam) == CBN_SELCHANGE) {
+                const int lang_idx = static_cast<int>(SendDlgItemMessageW(hwnd, IDC_COMBO_LANGUAGE, CB_GETCURSEL, 0, 0));
+                if (lang_idx >= 0 && lang_idx < 5) {
+                    app->settings.language = kLangValues[lang_idx];
+                    refresh_achievements_ui(*app, false);
+                }
+            }
+            return 0;
+        }
+        case IDC_ACH_BTN_REFRESH:
+            refresh_save_slots_ui(*app, false);
+            SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL, L"Synchronized achievements from existing save files.");
+            return 0;
         case IDC_BTN_RESET_KEYS:
             app->rebinding_idx = -1;
             app->settings.key_bindings = d76::default_key_bindings();
@@ -1372,7 +1511,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX icc{sizeof(icc),
+        ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
 
     AppState app;
