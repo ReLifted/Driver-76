@@ -82,82 +82,226 @@ const auto city_fast_pow = [&](float value) noexcept -> float {
     return std::pow(value, exp);
 };
 const auto decode_city_batch_fast = [&]() -> bool {
-    if (!city_vertices || !cpu_lighting_effective || !city_fast_dir_lighting) return false;
-    if (layout.type != 0x121u && layout.type != 0x0A1u) return false;
-    const bool pos16 = layout.position_type == 2u;
+    if (!city_vertices) return false;
     const std::size_t stride = layout.stride;
-    const std::size_t norm_off = layout.normal_offset;
     const std::size_t pos_off = layout.position_offset;
-    const float *const w = transform.world.data();
     const std::uint8_t *raw = contiguous_raw;
     GeGpuVertex *out = decoded_vertices.data();
-    const float br = city_base_color.r;
-    const float bg = city_base_color.g;
-    const float bb = city_base_color.b;
-    const std::uint32_t ba = city_base_alpha_byte;
-    for (std::size_t i = 0u; i < decode_count; ++i, raw += stride, ++out) {
-        const auto *pos = raw + pos_off;
-        float px, py, pz;
-        if (pos16) {
-            std::int16_t sx, sy, sz;
-            std::memcpy(&sx, pos, 2u);
-            std::memcpy(&sy, pos + 2u, 2u);
-            std::memcpy(&sz, pos + 4u, 2u);
-            px = static_cast<float>(sx) * (1.0f / 32768.0f);
-            py = static_cast<float>(sy) * (1.0f / 32768.0f);
-            pz = static_cast<float>(sz) * (1.0f / 32768.0f);
-        } else {
-            px = static_cast<float>(static_cast<std::int8_t>(pos[0])) * (1.0f / 128.0f);
-            py = static_cast<float>(static_cast<std::int8_t>(pos[1])) * (1.0f / 128.0f);
-            pz = static_cast<float>(static_cast<std::int8_t>(pos[2])) * (1.0f / 128.0f);
-        }
-        out->x = w[0] * px + w[3] * py + w[6] * pz + w[9];
-        out->y = w[1] * px + w[4] * py + w[7] * pz + w[10];
-        out->z = w[2] * px + w[5] * py + w[8] * pz + w[11];
-        out->w = out->q = out->fog_factor = 1.0f;
-        out->u = static_cast<float>(raw[0]) * (1.0f / 128.0f);
-        out->v = static_cast<float>(raw[1]) * (1.0f / 128.0f);
 
-        const auto *np = raw + norm_off;
-        const float rnx = static_cast<float>(static_cast<std::int8_t>(np[0])) * (1.0f / 128.0f);
-        const float rny = static_cast<float>(static_cast<std::int8_t>(np[1])) * (1.0f / 128.0f);
-        const float rnz = static_cast<float>(static_cast<std::int8_t>(np[2])) * (1.0f / 128.0f);
-        float nx = city_wn[0] * rnx + city_wn[3] * rny + city_wn[6] * rnz;
-        float ny = city_wn[1] * rnx + city_wn[4] * rny + city_wn[7] * rnz;
-        float nz = city_wn[2] * rnx + city_wn[5] * rny + city_wn[8] * rnz;
-        const float l2 = nx * nx + ny * ny + nz * nz;
-        if (l2 > 1.0e-30f && std::isfinite(l2)) {
-            const float inv = 1.0f / std::sqrt(l2);
-            nx *= inv; ny *= inv; nz *= inv;
-        } else {
-            nx = 0.0f; ny = 0.0f; nz = 1.0f;
-        }
+    // Fast path 1: Lit directional meshes with signed 8-bit normals, no vertex
+    // color, and 8/16-bit positions & UVs (buildings 0x121/0x0A1, vehicles 0x1A2).
+    if (cpu_lighting_effective && city_fast_dir_lighting &&
+        layout.color_type == 0u && layout.normal_type == 1u &&
+        (layout.position_type == 1u || layout.position_type == 2u) &&
+        (layout.tc_type == 1u || layout.tc_type == 2u)) {
+        const bool pos16 = layout.position_type == 2u;
+        const bool tc16 = layout.tc_type == 2u;
+        const std::size_t norm_off = layout.normal_offset;
+        const float pos_scale = pos16 ? (1.0f / 32768.0f) : (1.0f / 128.0f);
+        const float *const w = transform.world.data();
+        const float w0 = w[0] * pos_scale, w1 = w[1] * pos_scale, w2 = w[2] * pos_scale;
+        const float w3 = w[3] * pos_scale, w4 = w[4] * pos_scale, w5 = w[5] * pos_scale;
+        const float w6 = w[6] * pos_scale, w7 = w[7] * pos_scale, w8 = w[8] * pos_scale;
+        const float w9 = w[9], w10 = w[10], w11 = w[11];
+        const float n0 = city_wn[0] * (1.0f / 128.0f), n1 = city_wn[1] * (1.0f / 128.0f), n2 = city_wn[2] * (1.0f / 128.0f);
+        const float n3 = city_wn[3] * (1.0f / 128.0f), n4 = city_wn[4] * (1.0f / 128.0f), n5 = city_wn[5] * (1.0f / 128.0f);
+        const float n6 = city_wn[6] * (1.0f / 128.0f), n7 = city_wn[7] * (1.0f / 128.0f), n8 = city_wn[8] * (1.0f / 128.0f);
+        const float br255 = city_base_color.r * 255.0f;
+        const float bg255 = city_base_color.g * 255.0f;
+        const float bb255 = city_base_color.b * 255.0f;
+        const std::uint32_t ba = city_base_alpha_byte;
 
-        float r = br, g = bg, b = bb;
-        for (std::uint32_t li = 0u; li < city_dir_count; ++li) {
-            const auto &dl = city_dir_lights[li];
-            const float ndotl = dl.lx * nx + dl.ly * ny + dl.lz * nz;
-            if (ndotl > 0.0f) {
-                r += dl.dr * ndotl;
-                g += dl.dg * ndotl;
-                b += dl.db * ndotl;
+        const auto d76_round_byte = [](float v) noexcept -> std::uint32_t {
+            if (!(v > 0.0f)) return 0u;
+            if (v >= 254.5f) return 255u;
+            return static_cast<std::uint32_t>(v + 0.5f);
+        };
+        if (city_dir_count == 1u && !city_any_spec) {
+            const float lx = city_dir_lights[0].lx;
+            const float ly = city_dir_lights[0].ly;
+            const float lz = city_dir_lights[0].lz;
+            const float dr255 = city_dir_lights[0].dr * 255.0f;
+            const float dg255 = city_dir_lights[0].dg * 255.0f;
+            const float db255 = city_dir_lights[0].db * 255.0f;
+            for (std::size_t i = 0u; i < decode_count; ++i, raw += stride, ++out) {
+                const auto *pos = raw + pos_off;
+                float px, py, pz;
+                if (pos16) {
+                    std::int16_t sx, sy, sz;
+                    std::memcpy(&sx, pos, 2u);
+                    std::memcpy(&sy, pos + 2u, 2u);
+                    std::memcpy(&sz, pos + 4u, 2u);
+                    px = static_cast<float>(sx);
+                    py = static_cast<float>(sy);
+                    pz = static_cast<float>(sz);
+                } else {
+                    px = static_cast<float>(static_cast<std::int8_t>(pos[0]));
+                    py = static_cast<float>(static_cast<std::int8_t>(pos[1]));
+                    pz = static_cast<float>(static_cast<std::int8_t>(pos[2]));
+                }
+                out->x = w0 * px + w3 * py + w6 * pz + w9;
+                out->y = w1 * px + w4 * py + w7 * pz + w10;
+                out->z = w2 * px + w5 * py + w8 * pz + w11;
+                out->w = out->q = out->fog_factor = 1.0f;
+                if (tc16) {
+                    std::uint16_t tu, tv;
+                    std::memcpy(&tu, raw, 2u);
+                    std::memcpy(&tv, raw + 2u, 2u);
+                    out->u = static_cast<float>(tu) * (1.0f / 32768.0f);
+                    out->v = static_cast<float>(tv) * (1.0f / 32768.0f);
+                } else {
+                    out->u = static_cast<float>(raw[0]) * (1.0f / 128.0f);
+                    out->v = static_cast<float>(raw[1]) * (1.0f / 128.0f);
+                }
+
+                const auto *np = raw + norm_off;
+                const float rnx = static_cast<float>(static_cast<std::int8_t>(np[0]));
+                const float rny = static_cast<float>(static_cast<std::int8_t>(np[1]));
+                const float rnz = static_cast<float>(static_cast<std::int8_t>(np[2]));
+                const float nx = n0 * rnx + n3 * rny + n6 * rnz;
+                const float ny = n1 * rnx + n4 * rny + n7 * rnz;
+                const float nz = n2 * rnx + n5 * rny + n8 * rnz;
+                const float l2 = nx * nx + ny * ny + nz * nz;
+                const float ndotl = (l2 > 1.0e-30f && std::isfinite(l2))
+                    ? (lx * nx + ly * ny + lz * nz) / std::sqrt(l2)
+                    : lz;
+                float r = br255, g = bg255, b = bb255;
+                if (ndotl > 0.0f) {
+                    r += dr255 * ndotl;
+                    g += dg255 * ndotl;
+                    b += db255 * ndotl;
+                }
+                out->rgba = d76_round_byte(r) |
+                            (d76_round_byte(g) << 8u) |
+                            (d76_round_byte(b) << 16u) |
+                            ba;
             }
-            if (city_any_spec && dl.has_spec && ndotl >= 0.0f) {
-                const float hdotn = dl.hx * nx + dl.hy * ny + dl.hz * nz;
-                const float sf = city_fast_pow(hdotn);
-                if (sf > 0.0f) {
-                    r += dl.sr * sf;
-                    g += dl.sg * sf;
-                    b += dl.sb * sf;
+            return true;
+        }
+
+        for (std::size_t i = 0u; i < decode_count; ++i, raw += stride, ++out) {
+            const auto *pos = raw + pos_off;
+            float px, py, pz;
+            if (pos16) {
+                std::int16_t sx, sy, sz;
+                std::memcpy(&sx, pos, 2u);
+                std::memcpy(&sy, pos + 2u, 2u);
+                std::memcpy(&sz, pos + 4u, 2u);
+                px = static_cast<float>(sx);
+                py = static_cast<float>(sy);
+                pz = static_cast<float>(sz);
+            } else {
+                px = static_cast<float>(static_cast<std::int8_t>(pos[0]));
+                py = static_cast<float>(static_cast<std::int8_t>(pos[1]));
+                pz = static_cast<float>(static_cast<std::int8_t>(pos[2]));
+            }
+            out->x = w0 * px + w3 * py + w6 * pz + w9;
+            out->y = w1 * px + w4 * py + w7 * pz + w10;
+            out->z = w2 * px + w5 * py + w8 * pz + w11;
+            out->w = out->q = out->fog_factor = 1.0f;
+            if (tc16) {
+                std::uint16_t tu, tv;
+                std::memcpy(&tu, raw, 2u);
+                std::memcpy(&tv, raw + 2u, 2u);
+                out->u = static_cast<float>(tu) * (1.0f / 32768.0f);
+                out->v = static_cast<float>(tv) * (1.0f / 32768.0f);
+            } else {
+                out->u = static_cast<float>(raw[0]) * (1.0f / 128.0f);
+                out->v = static_cast<float>(raw[1]) * (1.0f / 128.0f);
+            }
+
+            const auto *np = raw + norm_off;
+            const float rnx = static_cast<float>(static_cast<std::int8_t>(np[0]));
+            const float rny = static_cast<float>(static_cast<std::int8_t>(np[1]));
+            const float rnz = static_cast<float>(static_cast<std::int8_t>(np[2]));
+            float nx = n0 * rnx + n3 * rny + n6 * rnz;
+            float ny = n1 * rnx + n4 * rny + n7 * rnz;
+            float nz = n2 * rnx + n5 * rny + n8 * rnz;
+            const float l2 = nx * nx + ny * ny + nz * nz;
+            if (l2 > 1.0e-30f && std::isfinite(l2)) {
+                const float inv = 1.0f / std::sqrt(l2);
+                nx *= inv; ny *= inv; nz *= inv;
+            } else {
+                nx = 0.0f; ny = 0.0f; nz = 1.0f;
+            }
+
+            float r = br255, g = bg255, b = bb255;
+            for (std::uint32_t li = 0u; li < city_dir_count; ++li) {
+                const auto &dl = city_dir_lights[li];
+                const float ndotl = dl.lx * nx + dl.ly * ny + dl.lz * nz;
+                if (ndotl > 0.0f) {
+                    r += (dl.dr * 255.0f) * ndotl;
+                    g += (dl.dg * 255.0f) * ndotl;
+                    b += (dl.db * 255.0f) * ndotl;
+                }
+                if (city_any_spec && dl.has_spec && ndotl >= 0.0f) {
+                    const float hdotn = dl.hx * nx + dl.hy * ny + dl.hz * nz;
+                    const float sf = city_fast_pow(hdotn);
+                    if (sf > 0.0f) {
+                        r += (dl.sr * 255.0f) * sf;
+                        g += (dl.sg * 255.0f) * sf;
+                        b += (dl.sb * 255.0f) * sf;
+                    }
                 }
             }
+            out->rgba = d76_round_byte(r) |
+                        (d76_round_byte(g) << 8u) |
+                        (d76_round_byte(b) << 16u) |
+                        ba;
         }
-        out->rgba = static_cast<std::uint32_t>(round_clamp_to_byte(r * 255.0f)) |
-                    (static_cast<std::uint32_t>(round_clamp_to_byte(g * 255.0f)) << 8u) |
-                    (static_cast<std::uint32_t>(round_clamp_to_byte(b * 255.0f)) << 16u) |
-                    ba;
+        return true;
     }
-    return true;
+
+    // Fast path 2: Unlit meshes (GPU transforms by world matrix) with optional
+    // RGBA8888 color and 0/8/16-bit UVs (0x0B1, 0x131, unlit 0x121/0x0A1/0x1A2).
+    if (!cpu_lighting_effective &&
+        (layout.color_type == 0u || layout.color_type == 7u) &&
+        (layout.position_type == 1u || layout.position_type == 2u) &&
+        (layout.tc_type <= 2u)) {
+        const bool pos16 = layout.position_type == 2u;
+        const bool has_col8888 = layout.color_type == 7u;
+        const std::size_t col_off = layout.color_offset;
+        const std::uint32_t tc_type = layout.tc_type;
+        const std::size_t tc_off = layout.tc_offset;
+        const std::uint32_t const_rgba = city_unlit_rgba;
+        for (std::size_t i = 0u; i < decode_count; ++i, raw += stride, ++out) {
+            const auto *pos = raw + pos_off;
+            if (pos16) {
+                std::int16_t sx, sy, sz;
+                std::memcpy(&sx, pos, 2u);
+                std::memcpy(&sy, pos + 2u, 2u);
+                std::memcpy(&sz, pos + 4u, 2u);
+                out->x = static_cast<float>(sx) * (1.0f / 32768.0f);
+                out->y = static_cast<float>(sy) * (1.0f / 32768.0f);
+                out->z = static_cast<float>(sz) * (1.0f / 32768.0f);
+            } else {
+                out->x = static_cast<float>(static_cast<std::int8_t>(pos[0])) * (1.0f / 128.0f);
+                out->y = static_cast<float>(static_cast<std::int8_t>(pos[1])) * (1.0f / 128.0f);
+                out->z = static_cast<float>(static_cast<std::int8_t>(pos[2])) * (1.0f / 128.0f);
+            }
+            out->w = out->q = out->fog_factor = 1.0f;
+            if (tc_type == 1u) {
+                out->u = static_cast<float>(raw[tc_off]) * (1.0f / 128.0f);
+                out->v = static_cast<float>(raw[tc_off + 1u]) * (1.0f / 128.0f);
+            } else if (tc_type == 2u) {
+                std::uint16_t tu, tv;
+                std::memcpy(&tu, raw + tc_off, 2u);
+                std::memcpy(&tv, raw + tc_off + 2u, 2u);
+                out->u = static_cast<float>(tu) * (1.0f / 32768.0f);
+                out->v = static_cast<float>(tv) * (1.0f / 32768.0f);
+            } else {
+                out->u = out->v = 0.0f;
+            }
+            if (has_col8888) {
+                std::memcpy(&out->rgba, raw + col_off, 4u);
+            } else {
+                out->rgba = const_rgba;
+            }
+        }
+        return true;
+    }
+
+    return false;
 };
 const auto decode_city_vertex = [&](std::size_t i) {
     const auto *raw = contiguous_raw + i * layout.stride;
