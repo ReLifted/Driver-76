@@ -30,6 +30,26 @@ struct Driver76Strips {
         }
     }
 
+    [[nodiscard]] std::uint32_t triangle_count() const noexcept {
+        return vertices >= 2u * size ? (vertices - 2u * size) : 0u;
+    }
+
+    std::uint32_t *write_triangles(std::uint32_t *dst) const noexcept {
+        std::uint32_t base = 0;
+        for (std::uint32_t strip = 0; strip < size; ++strip) {
+            const auto length = lengths[strip];
+            for (std::uint32_t i = 0; i + 2 < length; ++i) {
+                const auto a = base + i;
+                dst[0] = a + (i & 1u);
+                dst[1] = a + 1u - (i & 1u);
+                dst[2] = a + 2u;
+                dst += 3;
+            }
+            base += length;
+        }
+        return dst;
+    }
+
     template<class Emit>
     void triangles(Emit emit) const {
         std::uint32_t base = 0;

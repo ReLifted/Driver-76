@@ -15,6 +15,11 @@
 namespace vcs {
 int d76_controls_overlay_context() noexcept;
 bool d76_controls_overlay_visible() noexcept;
+bool d76_fps_overlay_toggled() noexcept;
+[[nodiscard]] inline bool d76_fps_overlay_visible() noexcept {
+    const VcsConfiguration &config = vcs_configuration();
+    return config.initialized && (config.display.show_fps != d76_fps_overlay_toggled());
+}
 bool d76_achievement_toast_active() noexcept;
 bool d76_achievement_toast_snapshot(std::string &header, std::string &title,
                                     std::string &subtitle, float &alpha) noexcept;
@@ -300,12 +305,12 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
             {{"\x02", cCirc},  {" BKSP",  cKey}, {l_bk, cTxt}},
             {{"\x03", cSq},    {" " + kRel, cKey}, {l_pr, cTxt}},
         };
-        const float tl_y = vcs::vcs_configuration().display.show_fps ? 15.0f : 4.0f;
+        const float tl_y = vcs::d76_fps_overlay_visible() ? 15.0f : 4.0f;
         d76_ov_draw_box(bg_verts, fg_verts, tl, 4.0f, tl_y, sc, false, false);
 
         std::vector<std::vector<D76OvSpan>> br{
             {{l_nav, cKey}, {l_mv, cTxt}, {"\x04", cTri}, {" " + kCar, cKey}, {l_opt, cTxt}},
-            {{kPau, cKey}, {l_sk, cTxt}, {"F1", cDim}, {l_hd, cDim}},
+            {{kPau, cKey}, {l_sk, cTxt}, {"F1/F2", cDim}, {l_hd, cDim}},
         };
         d76_ov_draw_box(bg_verts, fg_verts, br, 476.0f, 255.0f, sc, true, false);
     } else if (ctx == 2) {
@@ -343,7 +348,7 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
                 {kLook, cKey}, {l_bk, cTxt},
                 {kThr, cKey},  {" THRILL ", cTxt},
                 {kMap, cKey},  {l_map, cTxt},
-                {"F1", cDim},
+                {"F1/F2", cDim},
             },
         };
         d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
@@ -381,7 +386,7 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
                 {kRel, cKey},               {l_rel, cTxt},
                 {kPrev + "/" + kNext, cKey},{l_wpn, cTxt},
                 {kMap, cKey},               {l_map, cTxt},
-                {"F1", cDim},
+                {"F1/F2", cDim},
             },
         };
         d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);

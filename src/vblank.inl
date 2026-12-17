@@ -69,6 +69,7 @@ bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ct
     if (gpu_frame_ready) dump_gpu_internal_frame_if_requested(display_vblank_index);
     if (frame_time_diag_enabled())
         frame_time_stats.present_time += std::chrono::steady_clock::now() - present_entry;
+    d76_unlimited_frame_has_gpu = gpu_frame_ready;
     { const HostSlowSection slow("limit_frame_rate"); limit_frame_rate(); }
     if (display_window_close_requested()) {
         ctx.set_gpr(2, 0u);

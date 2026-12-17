@@ -23,6 +23,7 @@ struct D76CameraState {
     std::atomic<std::int64_t> last_vehicle_ms{0};
     std::atomic<std::int64_t> last_savedata_ms{0};
     std::atomic<bool> overlay_user_toggled{false};
+    std::atomic<bool> fps_overlay_user_toggled{false};
 
     // Accessed on the guest simulation thread inside CChaseCamera / CCharacterCamera.
     float veh_yaw{0.0f};   // radians, [-pi, pi]
@@ -229,6 +230,15 @@ void d76_note_savedata_activity() noexcept {
 void d76_controls_overlay_toggle() noexcept {
     auto &flag = d76_camera_state().overlay_user_toggled;
     flag.store(!flag.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+void d76_fps_overlay_toggle() noexcept {
+    auto &flag = d76_camera_state().fps_overlay_user_toggled;
+    flag.store(!flag.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+bool d76_fps_overlay_toggled() noexcept {
+    return d76_camera_state().fps_overlay_user_toggled.load(std::memory_order_relaxed);
 }
 
 int d76_controls_overlay_context() noexcept {
