@@ -19,6 +19,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include "relifted.h"
 #include <thread>
 #include <vector>
 
@@ -933,7 +934,7 @@ void start_verify_copy(AppState &app) {
     });
 }
 
-bool launch_game_process(AppState &app, bool hide_launcher) {
+bool launch_game_process(AppState &app, bool hide_launcher, bool wait_for_game = false) {
     save_all_settings(app);
     if (!std::filesystem::is_regular_file(app.paths.game_exe)) {
         MessageBoxW(app.hwnd,
@@ -1006,6 +1007,8 @@ bool launch_game_process(AppState &app, bool hide_launcher) {
             }
         }
     } else {
+        // Keep the shared launcher attached to this exact game session.
+        if (wait_for_game) WaitForSingleObject(pi.hProcess, INFINITE);
         CloseHandle(pi.hProcess);
     }
     return true;
@@ -1511,6 +1514,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
+    // Explicit arguments select the original importer or direct game launch.
+    if (!lpCmdLine || !*lpCmdLine) {
+        const auto paths = resolve_runtime_paths();
+        const auto root = paths.bin_dir == paths.root_dir / "data" ? paths.root_dir : paths.data_dir.parent_path();
+        if (relifted::Open(root.wstring())) return 0;
+    }
+
     INITCOMMONCONTROLSEX icc{sizeof(icc),
         ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
@@ -1533,7 +1543,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     // Optional --direct flag skips the launcher UI when the copy is already ready.
     if (lpCmdLine && std::wstring(lpCmdLine).find(L"--direct") != std::wstring::npos && app.disc_status.ready) {
         app.save_slots = d76::list_save_slots(app.paths.bin_dir, app.settings.profile_name);
-        return launch_game_process(app, false) ? 0 : 1;
+        const bool wait = std::wstring(lpCmdLine).find(L"--wait-for-game") != std::wstring::npos;
+        return launch_game_process(app, false, wait) ? 0 : 1;
     }
 
     HICON icon_big = static_cast<HICON>(LoadImageW(

@@ -134,6 +134,8 @@ def build_launcher(jobs):
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
         print("\n".join(line for line in lines if "error " in line.lower())[:2400])
         raise RuntimeError(f"Launcher build failed. Check {log}")
+    execute("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            ROOT / "tools" / "launcher_package.ps1", "-Development")
 
 
 def check_install():

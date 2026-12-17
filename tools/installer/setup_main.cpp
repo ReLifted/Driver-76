@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include "../../launcher/relifted.h"
 #include <thread>
 #include <vector>
 
@@ -450,6 +451,11 @@ bool PerformInstall(const std::wstring& installDir, bool desktopShortcut, bool s
 
     std::wstring launcherExe = JoinPath(installDir, kLauncherExeName);
     std::wstring uninstallExe = JoinPath(installDir, L"Uninstall.exe");
+
+    if (!relifted::RegisterGame(installDir)) {
+        outError = L"ReLifted Launcher setup failed. Check the .NET 10 Desktop Runtime and retry.";
+        return false;
+    }
 
     if (desktopShortcut) {
         std::wstring desktop = GetKnownFolderPathStr(FOLDERID_Desktop);

@@ -36,6 +36,7 @@ $allowlistRoots = @(
     'driver76.py',
     'launcher',
     'profiles',
+    'relifted.game.json',
     'run.cmd',
     'src',
     'tests',

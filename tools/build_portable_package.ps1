@@ -7,7 +7,8 @@
   Driver76-ReLifted-<version>-Windows-x64.zip (+ .sha256):
 
     Driver 76 ReLifted\
-      Driver 76 ReLifted.exe    (native Win32 GUI launcher: settings + ISO setup + Play)
+      Driver 76 ReLifted.exe    (opens the shared library or the portable launcher)
+      relifted.game.json
       data\
         driver76.exe            (DirectX 12 native game runtime)
         PSPNative.ini
@@ -147,9 +148,18 @@ if ($crtDir) {
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'profiles\ULES00740.json') -Destination (Join-Path $profDir 'ULES00740.json') -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $dataDir 'THIRD_PARTY_NOTICES.md') -Force
 
-# 4. Strictly verify the staged layout: ONLY 'Driver 76 ReLifted.exe' + 'data\' at root, zero forbidden files.
+. (Join-Path $PSScriptRoot 'launcher_package.ps1')
+Copy-ReLiftedLauncher -RepoRoot $RepoRoot -Destination $dataDir -Installer:$StageOnly
+foreach ($asset in 'driver76-logo.png', 'driver76.ico') {
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "assets\$asset") -Destination $dataDir -Force
+}
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'driver76.manifest.json') -Raw | ConvertFrom-Json
+$manifest.packageVersion = $Version
+[IO.File]::WriteAllText((Join-Path $appRoot 'relifted.game.json'), ($manifest | ConvertTo-Json -Depth 10))
+
+# Verify the staged layout and reject private files.
 $topItems = @(Get-ChildItem -LiteralPath $appRoot | Select-Object -ExpandProperty Name | Sort-Object)
-if (($topItems -join ',') -ne 'data,Driver 76 ReLifted.exe') {
+if (($topItems -join ',') -ne 'data,Driver 76 ReLifted.exe,relifted.game.json') {
     throw "Unexpected top-level portable layout: $($topItems -join ', ')"
 }
 

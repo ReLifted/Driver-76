@@ -10,9 +10,9 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
 
 ## Current Status
 
-- Native Windows GUI Launcher (**`Driver 76 ReLifted.exe`**) with built-in SHA-256 ISO verification and extraction, multi-save playthrough manager (`SAVEDATA` + isolated `SAVEDATA_SLOTS`), language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and customizable PC controls.
+- [ReLifted Launcher](https://github.com/ReLifted/Launcher) opens Driver '76 in your shared library. The original game launcher provides built-in SHA-256 ISO verification and extraction, multi-save playthrough manager (`SAVEDATA` + isolated `SAVEDATA_SLOTS`), language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and customizable PC controls.
 - Standalone per-user Windows x64 GUI Installer (**`Driver76-ReLifted-0.1.0-Setup.exe`**) with LZX:21 compression, Start Menu & Desktop shortcuts, Add/Remove Programs integration, and a save-preserving `Uninstall.exe`.
-- Clean portable Windows x64 folder layout (`Driver 76 ReLifted.exe` + `data\`) bundling FFmpeg, SDL3, and MSVC x64 CRT redistributable DLLs — zero `.bat` scripts, Python, or compiler tools required to play.
+- Clean portable Windows x64 folder layout (`Driver 76 ReLifted.exe`, `relifted.game.json` and `data\`) bundling FFmpeg, SDL3, and MSVC x64 CRT redistributable DLLs — zero `.bat` scripts, Python, or compiler tools required to play.
 - SHA-256 verification of the `ULES-00740` v1.01 image and safe extraction of the 15 disc files plus indexing of `ALL.PSP` (2,638 assets, 52 PMF videos, and 161 ATRAC3 audio tracks).
 - Native Windows x64 boot on DirectX 12, configurable European language selection (`en`, `es`, `fr`, `de`, `it`), virtual Memory Stick (`SAVEDATA/`) profile creation/loading, PSMF/PMF video playback, FFmpeg ATRAC3 audio decoding, and VBlank sub-interrupt (`#0`) hardware-transformed 3D rendering.
 
@@ -21,19 +21,18 @@ A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v
 ### Option 1: Windows x64 GUI Installer (Recommended for Players)
 
 1. Download **`Driver76-ReLifted-0.1.0-Setup.exe`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or build it locally with `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1`).
-2. Run the installer (installs per-user to `%LOCALAPPDATA%\Programs\Driver 76 ReLifted` — no administrator prompt required).
-3. Launch **Driver '76 ReLifted**, click **Select ISO...** in the launcher to import your own European PSP **Driver '76** (`ULES-00740` v1.01) `.iso`, adjust Graphics/Audio/Controls as desired, and click **Play**.
+2. Run setup. The game installs per user and registers its manifest with **ReLifted Launcher v0.1.2**. Setup reuses the shared launcher and checks for .NET 10 Desktop Runtime x64. If needed, it downloads the runtime from Microsoft and requests permission to install it.
+3. Open **Driver 76 ReLifted.exe** or its shortcut. Select **Set up** in the library, then **Select ISO** in the original importer. Choose your European PSP ISO (`ULES-00740`, v1.01). Once import finishes, use **Play**.
 
-### Option 2: Windows x64 Portable Archive (Zero Installation Required)
+### Option 2: Portable Windows x64 archive
 
-1. Download and extract **`Driver76-ReLifted-0.1.0-Windows-x64.zip`** anywhere.
-2. Open the extracted **`Driver 76 ReLifted`** folder:
-   ```text
-   Driver 76 ReLifted\
-   ├── Driver 76 ReLifted.exe
-   └── data\
-   ```
-3. Run **`Driver 76 ReLifted.exe`**, select your European PSP `ULES-00740` `.iso` on first launch, and click **Play**.
+Extract the entire Windows ZIP from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Keep `Driver 76 ReLifted.exe`, `relifted.game.json` and `data\` together. The starter uses the shared launcher when installed and the bundled portable executable otherwise. The portable launcher requires .NET 10 Desktop Runtime x64.
+
+### Using the shared library
+
+- Open the game shortcut to select Driver '76 in the current launcher window. Other installed ReLifted games remain available in the sidebar.
+- Adjust graphics, volume, controls and language from the game page. Use **Open original launcher** for disc import, advanced controls and profiles. Run `"Driver 76 ReLifted.exe" --classic` to open it directly.
+- The default save lives in `data\SAVEDATA`. Additional playthroughs use `data\SAVEDATA_SLOTS`. Uninstalling unregisters this game and preserves saves, imported disc data, settings and the shared launcher.
 
 ### Option 3: 1-Click Build from Source (Developers)
 
@@ -61,6 +60,8 @@ Requirements: 64-bit Windows 10/11 (DX12 GPU), Visual Studio 2022+ x64 C++ Build
 
 ## Release Packaging
 
+For the portable ZIP and installer, put the original [v0.1.2 release assets](https://github.com/ReLifted/Launcher/releases/tag/v0.1.2) in the directory named by `RELIFTED_LAUNCHER_DIR`. The two files are `ReLiftedLauncher.exe` and `ReLifted-Launcher-0.1.2-win-x64-Setup.exe`. The scripts also recognize a sibling ReLifted Launcher checkout with its published artifacts. They verify SHA-256 before packaging. Source builds can still open the native importer when those assets are unavailable.
+
 All packaging scripts write verified artifacts and `.sha256` checksums into `build/release/` (gitignored) and never include copyrighted game data or saves:
 
 - **Standalone Windows x64 GUI Installer (`Driver76-ReLifted-<version>-Setup.exe`):**
@@ -78,7 +79,7 @@ All packaging scripts write verified artifacts and `.sha256` checksums into `bui
 
 ## PC Controls (Customizable Keyboard, Mouse, and Gamepad)
 
-All 16 keyboard/mouse actions can be customized directly from the launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`). You can also enable the **Controls Overlay** option in the Controls tab (or press `F1` in-game) to show contextual PC key hints and live PSP-to-PC button translations in the screen corners for menus, load/save screens, driving, and on-foot play.
+All 16 keyboard/mouse actions can be customized directly from the original launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`). You can also enable the **Controls Overlay** option in the Controls tab (or press `F1` in-game) to show contextual PC key hints and live PSP-to-PC button translations in the screen corners for menus, load/save screens, driving, and on-foot play.
 
 ### Keyboard & Mouse (Default Layout)
 - `W` / `S` / `A` / `D`: **Accelerate (2x: Nitro)** / **Brake & Reverse** / **Steer & Move**

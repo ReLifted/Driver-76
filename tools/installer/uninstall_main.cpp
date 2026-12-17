@@ -6,6 +6,7 @@
 #include <shlobj.h>
 
 #include <string>
+#include "../../launcher/relifted.h"
 
 #include "installed_files.h"
 
@@ -75,6 +76,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring self = SelfPath();
     size_t slash = self.find_last_of(L"\\/");
     std::wstring installDir = (slash != std::wstring::npos) ? self.substr(0, slash) : L".";
+
+    relifted::UnregisterGame(installDir);
 
     // Remove only installed binaries, DLLs, profiles, and notices.
     // Never delete SAVEDATA, extracted disc/movies/audio, or user-configured INI files.

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "gameId": "driver-76",
+  "editionId": "standard",
+  "displayName": "Driver '76",
+  "subtitle": "PSP Native Recompilation",
+  "originalPlatform": "PSP",
+  "packageVersion": "0.1.0",
+  "adapterId": "driver-76",
+  "accentColor": "#E5A00D",
+  "artwork": {
+    "logo": "data/driver76-logo.png",
+    "icon": "data/driver76.ico",
+    "background": "data/portada.png"
+  },
+  "targets": [
+    {
+      "id": "main",
+      "displayName": "Driver '76",
+      "executable": "Driver 76 ReLifted.exe",
+      "workingDirectory": ".",
+      "arguments": [
+        "--direct",
+        "--wait-for-game"
+      ],
+      "originalLauncherExecutable": "Driver 76 ReLifted.exe",
+      "originalLauncherArguments": [
+        "--classic"
+      ],
+      "requiredDataPaths": [
+        "data/disc/PSP_GAME/SYSDIR/BOOT.BIN"
+      ]
+    }
+  ],
+  "configFiles": [
+    {
+      "id": "pspnative",
+      "format": "ini",
+      "path": "data/PSPNative.ini",
+      "fallbackPath": "build/native/bin/PSPNative.ini"
+    },
+    {
+      "id": "launcher",
+      "format": "ini",
+      "path": "data/launcher.ini",
+      "fallbackPath": "build/native/bin/launcher.ini"
+    }
+  ]
+}
