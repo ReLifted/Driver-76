@@ -22,8 +22,19 @@ struct D76CameraState {
     std::atomic<std::int64_t> last_onfoot_ms{0};
     std::atomic<std::int64_t> last_vehicle_ms{0};
     std::atomic<std::int64_t> last_savedata_ms{0};
+    std::atomic<std::int64_t> last_combat_ms{0};
+    std::atomic<bool> combat_active{false};
+    std::atomic<std::uint32_t> live_action_mask{0};
     std::atomic<bool> overlay_user_toggled{false};
     std::atomic<bool> fps_overlay_user_toggled{false};
+
+    // Live frame performance metrics for the Performance [F3] overlay.
+    std::atomic<std::uint64_t> perf_frame_count{0};
+    std::atomic<std::uint64_t> perf_interval_ns{0};
+    std::atomic<std::uint64_t> perf_cpu_draw_ns{0};
+    std::atomic<std::uint64_t> perf_gpu_ns{0};
+    std::atomic<std::uint32_t> perf_width{480};
+    std::atomic<std::uint32_t> perf_height{272};
 
     // Accessed on the guest simulation thread inside CChaseCamera / CCharacterCamera.
     float veh_yaw{0.0f};   // radians, [-pi, pi]
@@ -198,11 +209,15 @@ std::uint32_t d76_update_vehicle_camera_yaw(std::uint32_t game_angle_bits) noexc
     const float pry = s.pad_ry.load(std::memory_order_relaxed);
 
     const bool moved = (dx != 0.0f || dy != 0.0f || prx != 0.0f || pry != 0.0f);
+    const bool aiming_or_firing = s.combat_active.load(std::memory_order_relaxed);
     if (moved) {
         s.veh_yaw = d76_wrap_pi(s.veh_yaw - dx * rad_per_count - prx * 2.4f * dt);
         s.veh_pitch = std::clamp(
             s.veh_pitch + dy * rad_per_count * y_sign - pry * 1.4f * dt * y_sign,
             -0.22f, 0.55f);
+        s.last_veh_move = now;
+    } else if (aiming_or_firing) {
+        // Never fight the player's camera angle while aiming or shooting from a vehicle.
         s.last_veh_move = now;
     } else if (s.vehicle_driving_input.load(std::memory_order_relaxed)) {
         // Gently auto-recenter behind the vehicle after 1.6s of idle mouse while driving.
@@ -227,6 +242,34 @@ void d76_note_savedata_activity() noexcept {
     d76_camera_state().last_savedata_ms.store(d76_steady_ms(), std::memory_order_relaxed);
 }
 
+void d76_note_live_input(bool combat_now, std::uint32_t action_mask) noexcept {
+    D76CameraState &s = d76_camera_state();
+    s.combat_active.store(combat_now, std::memory_order_relaxed);
+    s.live_action_mask.store(action_mask, std::memory_order_relaxed);
+    if (combat_now) {
+        s.last_combat_ms.store(d76_steady_ms(), std::memory_order_relaxed);
+    }
+}
+
+bool d76_controls_in_combat() noexcept {
+    const D76CameraState &s = d76_camera_state();
+    if (s.combat_active.load(std::memory_order_relaxed)) return true;
+    const std::int64_t last = s.last_combat_ms.load(std::memory_order_relaxed);
+    return last > 0 && (d76_steady_ms() - last) < 2500;
+}
+
+std::uint32_t d76_controls_live_mask() noexcept {
+    return d76_camera_state().live_action_mask.load(std::memory_order_relaxed);
+}
+
+float d76_realtime_step_30hz(float step_at_30hz) noexcept {
+    const std::uint64_t interval_ns =
+        d76_camera_state().perf_interval_ns.load(std::memory_order_relaxed);
+    if (interval_ns == 0u) return step_at_30hz;
+    const float dt_s = std::clamp(static_cast<float>(interval_ns) * 1e-9f, 0.0005f, 0.1f);
+    return step_at_30hz * (dt_s * 30.0f);
+}
+
 void d76_controls_overlay_toggle() noexcept {
     auto &flag = d76_camera_state().overlay_user_toggled;
     flag.store(!flag.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -239,6 +282,32 @@ void d76_fps_overlay_toggle() noexcept {
 
 bool d76_fps_overlay_toggled() noexcept {
     return d76_camera_state().fps_overlay_user_toggled.load(std::memory_order_relaxed);
+}
+
+void d76_perf_record_frame(std::uint64_t interval_ns, std::uint64_t cpu_draw_ns,
+                           std::uint64_t gpu_ns, std::uint32_t width,
+                           std::uint32_t height) noexcept {
+    D76CameraState &s = d76_camera_state();
+    s.perf_interval_ns.store(interval_ns, std::memory_order_relaxed);
+    s.perf_cpu_draw_ns.store(cpu_draw_ns, std::memory_order_relaxed);
+    s.perf_gpu_ns.store(gpu_ns, std::memory_order_relaxed);
+    if (width != 0u && height != 0u) {
+        s.perf_width.store(width, std::memory_order_relaxed);
+        s.perf_height.store(height, std::memory_order_relaxed);
+    }
+    s.perf_frame_count.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void d76_perf_snapshot(std::uint64_t &frame_count, double &interval_ms,
+                       double &cpu_draw_ms, double &gpu_ms,
+                       std::uint32_t &width, std::uint32_t &height) noexcept {
+    const D76CameraState &s = d76_camera_state();
+    frame_count = s.perf_frame_count.load(std::memory_order_relaxed);
+    interval_ms = static_cast<double>(s.perf_interval_ns.load(std::memory_order_relaxed)) / 1e6;
+    cpu_draw_ms = static_cast<double>(s.perf_cpu_draw_ns.load(std::memory_order_relaxed)) / 1e6;
+    gpu_ms = static_cast<double>(s.perf_gpu_ns.load(std::memory_order_relaxed)) / 1e6;
+    width = s.perf_width.load(std::memory_order_relaxed);
+    height = s.perf_height.load(std::memory_order_relaxed);
 }
 
 int d76_controls_overlay_context() noexcept {

@@ -66,14 +66,7 @@ enum ControlId : int {
     IDC_CHK_VSYNC,
     IDC_CHK_SHOW_FPS,
 
-    // Tab 2: Audio
-    IDC_CHK_AUDIO_ENABLED = 400,
-    IDC_SLIDER_VOLUME,
-    IDC_LABEL_VOLUME_VAL,
-    IDC_BTN_VOL_MINUS,
-    IDC_BTN_VOL_PLUS,
-
-    // Tab 3: Controls
+    // Tab 2: Controls
     IDC_COMBO_GAMEPAD_MODE = 500,
     IDC_SLIDER_MOUSE_SENS,
     IDC_LABEL_MOUSE_VAL,
@@ -85,7 +78,7 @@ enum ControlId : int {
     IDC_LABEL_CONTROLS_TIP = 511,
     IDC_BTN_KEY_BASE = 520,
 
-    // Tab 4: Achievements
+    // Tab 3: Achievements
     IDC_ACH_HEADER = 560,
     IDC_ACH_BTN_REFRESH,
     IDC_ACH_PROGRESS,
@@ -280,7 +273,7 @@ struct AppState {
 
     int active_tab = 0;
     int rebinding_idx = -1;
-    static constexpr int kTabCount = 5;
+    static constexpr int kTabCount = 4;
     std::vector<HWND> tab_controls[kTabCount];
     std::atomic<bool> busy{false};
     std::thread worker;
@@ -458,11 +451,6 @@ void apply_settings_to_ui(AppState &app) {
     CheckDlgButton(app.hwnd, IDC_CHK_VSYNC, s.vsync ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(app.hwnd, IDC_CHK_SHOW_FPS, s.show_fps ? BST_CHECKED : BST_UNCHECKED);
 
-    // Audio
-    CheckDlgButton(app.hwnd, IDC_CHK_AUDIO_ENABLED, s.audio_enabled ? BST_CHECKED : BST_UNCHECKED);
-    SendDlgItemMessageW(app.hwnd, IDC_SLIDER_VOLUME, TBM_SETPOS, TRUE, s.audio_volume);
-    SetDlgItemTextW(app.hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(s.audio_volume) + L"%").c_str());
-
     // Controls
     app.rebinding_idx = -1;
     refresh_keybind_buttons(app);
@@ -526,9 +514,6 @@ void read_settings_from_ui(AppState &app) {
     s.smaa = (IsDlgButtonChecked(app.hwnd, IDC_CHK_SMAA) == BST_CHECKED);
     s.vsync = (IsDlgButtonChecked(app.hwnd, IDC_CHK_VSYNC) == BST_CHECKED);
     s.show_fps = (IsDlgButtonChecked(app.hwnd, IDC_CHK_SHOW_FPS) == BST_CHECKED);
-
-    s.audio_enabled = (IsDlgButtonChecked(app.hwnd, IDC_CHK_AUDIO_ENABLED) == BST_CHECKED);
-    s.audio_volume = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_VOLUME, TBM_GETPOS, 0, 0));
 
     s.modern_gamepad_triggers = (SendDlgItemMessageW(app.hwnd, IDC_COMBO_GAMEPAD_MODE, CB_GETCURSEL, 0, 0) == 1);
     s.mouse_sensitivity = static_cast<int>(SendDlgItemMessageW(app.hwnd, IDC_SLIDER_MOUSE_SENS, TBM_GETPOS, 0, 0));
@@ -1024,7 +1009,7 @@ void create_ui(AppState &app) {
     set_font(tabs, app.font_ui);
 
     const wchar_t *tab_names[] = {
-        L"  Play & Disc  ", L"  Graphics  ", L"  Audio  ", L"  Controls  ", L"  Achievements  "
+        L"  Play & Disc  ", L"  Graphics  ", L"  Controls  ", L"  Achievements  "
     };
     for (int i = 0; i < AppState::kTabCount; ++i) {
         TCITEMW tie{};
@@ -1103,26 +1088,10 @@ void create_ui(AppState &app) {
     add_ctrl(app, 1, L"BUTTON", L"V-Sync (No Tearing)", BS_AUTOCHECKBOX, 490, 162, 175, 24, IDC_CHK_VSYNC);
     add_ctrl(app, 1, L"BUTTON", L"Show FPS Overlay", BS_AUTOCHECKBOX, 490, 196, 175, 24, IDC_CHK_SHOW_FPS);
 
-    // ---- Tab 2: Audio ----
-    add_ctrl(app, 2, L"STATIC", L"Audio Output", 0, 34, 124, 240, 20, 0, 0, app.font_bold);
-    add_ctrl(app, 2, L"BUTTON", L"Enable Game Audio (Music, Voices & SFX)", BS_AUTOCHECKBOX, 34, 154, 340, 24, IDC_CHK_AUDIO_ENABLED);
-    add_ctrl(app, 2, L"STATIC", L"Master Volume:", 0, 34, 198, 114, 22);
-    add_ctrl(app, 2, L"BUTTON", L"-", BS_PUSHBUTTON, 154, 194, 26, 24, IDC_BTN_VOL_MINUS, 0, app.font_bold);
-    HWND sl_vol = add_ctrl(app, 2, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 186, 192, 300, 30, IDC_SLIDER_VOLUME);
-    SendMessageW(sl_vol, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-    SendMessageW(sl_vol, TBM_SETLINESIZE, 0, 1);
-    SendMessageW(sl_vol, TBM_SETPAGESIZE, 0, 1);
-    SendMessageW(sl_vol, TBM_SETTICFREQ, 10, 0);
-    add_ctrl(app, 2, L"BUTTON", L"+", BS_PUSHBUTTON, 492, 194, 26, 24, IDC_BTN_VOL_PLUS, 0, app.font_bold);
-    add_ctrl(app, 2, L"STATIC", L"100%", 0, 528, 198, 56, 22, IDC_LABEL_VOLUME_VAL, 0, app.font_bold);
-    add_ctrl(app, 2, L"STATIC",
-             L"Driver '76 ReLifted decodes all 161 ATRAC3 soundtrack/dialogue tracks and PMF movie audio natively via FFmpeg.",
-             0, 34, 246, 620, 38);
-
-    // ---- Tab 3: Controls ----
-    add_ctrl(app, 3, L"STATIC", L"Keyboard & Mouse Controls (click any binding to change it)",
+    // ---- Tab 2: Controls ----
+    add_ctrl(app, 2, L"STATIC", L"Keyboard & Mouse Controls (click any binding to change it)",
              0, 34, 117, 460, 20, 0, 0, app.font_bold);
-    add_ctrl(app, 3, L"BUTTON", L"Reset Keys", BS_PUSHBUTTON, 554, 113, 108, 24, IDC_BTN_RESET_KEYS);
+    add_ctrl(app, 2, L"BUTTON", L"Reset Keys", BS_PUSHBUTTON, 554, 113, 108, 24, IDC_BTN_RESET_KEYS);
 
     for (int i = 0; i < static_cast<int>(d76::kKeyActionCount); ++i) {
         const auto action = static_cast<d76::KeyAction>(i);
@@ -1133,39 +1102,39 @@ void create_ui(AppState &app) {
         const int lw = col == 0 ? 174 : 176;
         const int bx = col == 0 ? 212 : 536;
         const int bw = col == 0 ? 124 : 126;
-        add_ctrl(app, 3, L"STATIC", d76::key_action_label(action), 0, lx, y + 3, lw, 18);
-        add_ctrl(app, 3, L"BUTTON", L"", BS_PUSHBUTTON, bx, y, bw, 22, IDC_BTN_KEY_BASE + i);
+        add_ctrl(app, 2, L"STATIC", d76::key_action_label(action), 0, lx, y + 3, lw, 18);
+        add_ctrl(app, 2, L"BUTTON", L"", BS_PUSHBUTTON, bx, y, bw, 22, IDC_BTN_KEY_BASE + i);
     }
 
-    add_ctrl(app, 3, L"STATIC", kDefaultControlsTip, 0, 34, 338, 628, 18, IDC_LABEL_CONTROLS_TIP);
+    add_ctrl(app, 2, L"STATIC", kDefaultControlsTip, 0, 34, 338, 628, 18, IDC_LABEL_CONTROLS_TIP);
 
-    add_ctrl(app, 3, L"STATIC", L"Gamepad Layout:", 0, 34, 366, 130, 22);
-    HWND cb_pad = add_ctrl(app, 3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 168, 362, 494, 120, IDC_COMBO_GAMEPAD_MODE);
+    add_ctrl(app, 2, L"STATIC", L"Gamepad Layout:", 0, 34, 366, 130, 22);
+    HWND cb_pad = add_ctrl(app, 2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 168, 362, 494, 120, IDC_COMBO_GAMEPAD_MODE);
     SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Native PSP (Default — A/Cross Gas, X/Square Brake, L1/L2 = L, R1/R2 = R)"));
     SendMessageW(cb_pad, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Modern Triggers (RT/R2 Gas, LT/L2 Brake, L1/R1 = L/R)"));
 
-    add_ctrl(app, 3, L"STATIC", L"Mouse Sensitivity:", 0, 34, 402, 130, 22);
-    add_ctrl(app, 3, L"BUTTON", L"-", BS_PUSHBUTTON, 168, 398, 26, 24, IDC_BTN_SENS_MINUS, 0, app.font_bold);
-    HWND sl_ms = add_ctrl(app, 3, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 198, 396, 186, 28, IDC_SLIDER_MOUSE_SENS);
+    add_ctrl(app, 2, L"STATIC", L"Mouse Sensitivity:", 0, 34, 402, 130, 22);
+    add_ctrl(app, 2, L"BUTTON", L"-", BS_PUSHBUTTON, 168, 398, 26, 24, IDC_BTN_SENS_MINUS, 0, app.font_bold);
+    HWND sl_ms = add_ctrl(app, 2, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 198, 396, 186, 28, IDC_SLIDER_MOUSE_SENS);
     SendMessageW(sl_ms, TBM_SETRANGE, TRUE, MAKELPARAM(1, 30));
     SendMessageW(sl_ms, TBM_SETLINESIZE, 0, 1);
     SendMessageW(sl_ms, TBM_SETPAGESIZE, 0, 1);
     SendMessageW(sl_ms, TBM_SETTICFREQ, 5, 0);
-    add_ctrl(app, 3, L"BUTTON", L"+", BS_PUSHBUTTON, 388, 398, 26, 24, IDC_BTN_SENS_PLUS, 0, app.font_bold);
-    add_ctrl(app, 3, L"STATIC", L"12", 0, 422, 402, 34, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
-    add_ctrl(app, 3, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 400, 160, 24, IDC_CHK_INVERT_Y);
-    add_ctrl(app, 3, L"BUTTON",
-             L"Show Controls Overlay in-game (translates PSP buttons & shows active PC controls; F1 toggles live)",
+    add_ctrl(app, 2, L"BUTTON", L"+", BS_PUSHBUTTON, 388, 398, 26, 24, IDC_BTN_SENS_PLUS, 0, app.font_bold);
+    add_ctrl(app, 2, L"STATIC", L"12", 0, 422, 402, 34, 22, IDC_LABEL_MOUSE_VAL, 0, app.font_bold);
+    add_ctrl(app, 2, L"BUTTON", L"Invert Camera Y", BS_AUTOCHECKBOX, 470, 400, 160, 24, IDC_CHK_INVERT_Y);
+    add_ctrl(app, 2, L"BUTTON",
+             L"Show Controls Overlay in-game (translates PSP buttons & shows active PC controls; F1/F2 toggles live)",
              BS_AUTOCHECKBOX, 34, 438, 628, 24, IDC_CHK_CONTROLS_OVERLAY);
 
-    // ---- Tab 4: Achievements ----
-    add_ctrl(app, 4, L"STATIC", L"", 0, 34, 120, 470, 22, IDC_ACH_HEADER, 0, app.font_bold);
-    add_ctrl(app, 4, L"BUTTON", L"Sync Existing Saves", BS_PUSHBUTTON, 514, 116, 148, 26, IDC_ACH_BTN_REFRESH);
-    HWND ach_prog = add_ctrl(app, 4, PROGRESS_CLASSW, L"", PBS_SMOOTH, 34, 148, 628, 14, IDC_ACH_PROGRESS);
+    // ---- Tab 3: Achievements ----
+    add_ctrl(app, 3, L"STATIC", L"", 0, 34, 120, 470, 22, IDC_ACH_HEADER, 0, app.font_bold);
+    add_ctrl(app, 3, L"BUTTON", L"Sync Existing Saves", BS_PUSHBUTTON, 514, 116, 148, 26, IDC_ACH_BTN_REFRESH);
+    HWND ach_prog = add_ctrl(app, 3, PROGRESS_CLASSW, L"", PBS_SMOOTH, 34, 148, 628, 14, IDC_ACH_PROGRESS);
     SendMessageW(ach_prog, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
-    add_ctrl(app, 4, L"STATIC", L"", 0, 34, 168, 628, 20, IDC_ACH_STATS);
+    add_ctrl(app, 3, L"STATIC", L"", 0, 34, 168, 628, 20, IDC_ACH_STATS);
 
-    HWND lv = add_ctrl(app, 4, WC_LISTVIEWW, L"",
+    HWND lv = add_ctrl(app, 3, WC_LISTVIEWW, L"",
                        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL,
                        34, 194, 628, 286, IDC_ACH_LIST);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
@@ -1270,10 +1239,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_HSCROLL: {
         if (app) {
             const HWND src = reinterpret_cast<HWND>(lParam);
-            if (src == GetDlgItem(hwnd, IDC_SLIDER_VOLUME)) {
-                const int v = static_cast<int>(SendMessageW(src, TBM_GETPOS, 0, 0));
-                SetDlgItemTextW(hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(v) + L"%").c_str());
-            } else if (src == GetDlgItem(hwnd, IDC_SLIDER_MOUSE_SENS)) {
+            if (src == GetDlgItem(hwnd, IDC_SLIDER_MOUSE_SENS)) {
                 const int v = static_cast<int>(SendMessageW(src, TBM_GETPOS, 0, 0));
                 SetDlgItemTextW(hwnd, IDC_LABEL_MOUSE_VAL, std::to_wstring(v).c_str());
             }
@@ -1285,7 +1251,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (app && hdr->idFrom == IDC_TABS && hdr->code == TCN_SELCHANGE) {
             const int sel = TabCtrl_GetCurSel(hdr->hwndFrom);
             if (sel >= 0 && sel < AppState::kTabCount) {
-                if (sel == 4) refresh_achievements_ui(*app, true);
+                if (sel == 3) refresh_achievements_ui(*app, true);
                 show_tab(*app, sel);
             }
         }
@@ -1387,15 +1353,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             d76::save_launcher_ini(app->paths.launcher_ini, app->settings);
             SetDlgItemTextW(hwnd, IDC_PROGRESS_LABEL,
                             (L"Deleted playthrough \"" + utf8_to_wide(deleted_name) + L"\".").c_str());
-            return 0;
-        }
-        case IDC_BTN_VOL_MINUS:
-        case IDC_BTN_VOL_PLUS: {
-            HWND sl = GetDlgItem(hwnd, IDC_SLIDER_VOLUME);
-            const int cur = static_cast<int>(SendMessageW(sl, TBM_GETPOS, 0, 0));
-            const int next = std::clamp(cur + (LOWORD(wParam) == IDC_BTN_VOL_PLUS ? 1 : -1), 0, 100);
-            SendMessageW(sl, TBM_SETPOS, TRUE, next);
-            SetDlgItemTextW(hwnd, IDC_LABEL_VOLUME_VAL, (std::to_wstring(next) + L"%").c_str());
             return 0;
         }
         case IDC_BTN_SENS_MINUS:

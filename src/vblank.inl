@@ -29,13 +29,45 @@ bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ct
     display_window_set_aspect_lock(
         !movie_output_buffers.empty() &&
         movie_output_buffers.count(normalize_ram_address(display_state.frame_buffer)) != 0u);
+    const auto perf_present_start = std::chrono::steady_clock::now();
+    static std::chrono::steady_clock::time_point perf_prev_start{};
+    static std::chrono::steady_clock::time_point perf_prev_end{};
+    static std::uint32_t perf_cached_w = 480u;
+    static std::uint32_t perf_cached_h = 272u;
+    static std::uint32_t perf_res_counter = 0u;
+    const std::uint64_t perf_interval_ns =
+        (perf_prev_start.time_since_epoch().count() != 0)
+            ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  perf_present_start - perf_prev_start).count())
+            : 0u;
+    const std::uint64_t perf_cpu_draw_ns =
+        (perf_prev_end.time_since_epoch().count() != 0 && perf_present_start >= perf_prev_end)
+            ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  perf_present_start - perf_prev_end).count())
+            : 0u;
+    perf_prev_start = perf_present_start;
+
     const auto present_entry = frame_time_diag_enabled()
-        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        ? perf_present_start : std::chrono::steady_clock::time_point{};
     bool gpu_frame_ready;
     {
         const HostSlowSection slow("finish_color_frame");
         gpu_frame_ready = ge_gpu_backend_finish_color_frame(display_vblank_index);
     }
+    const auto perf_after_gpu = std::chrono::steady_clock::now();
+    const std::uint64_t perf_gpu_ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            perf_after_gpu - perf_present_start).count());
+    if (gpu_frame_ready && (perf_cached_w <= 480u || (perf_res_counter++ % 60u) == 0u)) {
+        const GeGpuBackendReport gpu = ge_gpu_backend_report();
+        if (gpu.offscreen_width != 0u && gpu.offscreen_height != 0u) {
+            perf_cached_w = gpu.offscreen_width;
+            perf_cached_h = gpu.offscreen_height;
+        }
+    }
+    vcs::d76_perf_record_frame(perf_interval_ns, perf_cpu_draw_ns,
+                               gpu_frame_ready ? perf_gpu_ns : 0u,
+                               perf_cached_w, perf_cached_h);
     static std::uint64_t vblanks_since_gpu_frame = 0u;
     static bool holding_gpu_frame = false;
     if (gpu_frame_ready) {
@@ -71,6 +103,7 @@ bool present_vblank_frame(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ct
         frame_time_stats.present_time += std::chrono::steady_clock::now() - present_entry;
     d76_unlimited_frame_has_gpu = gpu_frame_ready;
     { const HostSlowSection slow("limit_frame_rate"); limit_frame_rate(); }
+    perf_prev_end = std::chrono::steady_clock::now();
     if (display_window_close_requested()) {
         ctx.set_gpr(2, 0u);
         rt.stop("Display window closed by the user");

@@ -15,7 +15,12 @@
 namespace vcs {
 int d76_controls_overlay_context() noexcept;
 bool d76_controls_overlay_visible() noexcept;
+bool d76_controls_in_combat() noexcept;
+std::uint32_t d76_controls_live_mask() noexcept;
 bool d76_fps_overlay_toggled() noexcept;
+void d76_perf_snapshot(std::uint64_t &frame_count, double &interval_ms,
+                       double &cpu_draw_ms, double &gpu_ms,
+                       std::uint32_t &width, std::uint32_t &height) noexcept;
 [[nodiscard]] inline bool d76_fps_overlay_visible() noexcept {
     const VcsConfiguration &config = vcs_configuration();
     return config.initialized && (config.display.show_fps != d76_fps_overlay_toggled());
@@ -265,8 +270,16 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
     constexpr std::uint32_t cSq    = d76_rgba(255, 130, 205, 255); // PlayStation Pink
     constexpr std::uint32_t cTri   = d76_rgba(90,  230, 145, 255); // PlayStation Green
     constexpr std::uint32_t cKey   = d76_rgba(255, 212, 110, 255); // Warm Amber Key Highlight
+    constexpr std::uint32_t cAct   = d76_rgba(105, 245, 155, 255); // Live Active Key Highlight
+    constexpr std::uint32_t cCmb   = d76_rgba(255, 130, 95,  255); // Combat Mode Accent
     constexpr std::uint32_t cTxt   = d76_rgba(242, 240, 235, 255); // Crisp Warm White
     constexpr std::uint32_t cDim   = d76_rgba(180, 178, 172, 255); // Subtle Label
+
+    const bool in_combat = vcs::d76_controls_in_combat();
+    const std::uint32_t live_mask = vcs::d76_controls_live_mask();
+    auto key_col = [&](std::uint32_t bit) noexcept {
+        return (live_mask & bit) != 0u ? cAct : cKey;
+    };
 
     static thread_local std::vector<vcs::GeGpuVertex> bg_verts;
     static thread_local std::vector<vcs::GeGpuVertex> fg_verts;
@@ -305,7 +318,7 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
             {{"\x02", cCirc},  {" BKSP",  cKey}, {l_bk, cTxt}},
             {{"\x03", cSq},    {" " + kRel, cKey}, {l_pr, cTxt}},
         };
-        const float tl_y = vcs::d76_fps_overlay_visible() ? 15.0f : 4.0f;
+        const float tl_y = vcs::d76_fps_overlay_visible() ? 68.0f : 4.0f;
         d76_ov_draw_box(bg_verts, fg_verts, tl, 4.0f, tl_y, sc, false, false);
 
         std::vector<std::vector<D76OvSpan>> br{
@@ -314,17 +327,7 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         };
         d76_ov_draw_box(bg_verts, fg_verts, br, 476.0f, 255.0f, sc, true, false);
     } else if (ctx == 2) {
-        // ---- IN VEHICLE ----
-        std::vector<std::vector<D76OvSpan>> legend{
-            {
-                {"\x01", cCross}, {"=" + kFwd + " ", cKey},
-                {"\x03", cSq},    {"=" + kBack + " ", cKey},
-                {"\x02", cCirc},  {"=" + kHb + " ", cKey},
-                {"\x04", cTri},   {"=" + kCar, cKey},
-            }
-        };
-        d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
-
+        // ---- IN VEHICLE (DYNAMIC: DRIVING vs DRIVE-BY COMBAT) ----
         const char *l_gas = (lang == 1) ? " GAS/FRENO " : (lang == 2) ? " GAZ/FREIN " : (lang == 3) ? " GAS/BREMSE " : (lang == 4) ? " GAS/FRENO " : " GAS/BRAKE ";
         const char *l_str = (lang == 1) ? " GIRAR "     : (lang == 2) ? " VIRER "     : (lang == 3) ? " LENKEN "     : (lang == 4) ? " STERZA "    : " STEER ";
         const char *l_hb  = (lang == 1) ? " F.MANO "    : (lang == 2) ? " FREIN M. "  : (lang == 3) ? " HANDBR. "    : (lang == 4) ? " F.MANO "    : " HANDBR. ";
@@ -334,62 +337,130 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         const char *l_ex  = (lang == 1) ? " SALIR "     : (lang == 2) ? " SORTIR "    : (lang == 3) ? " AUSST. "     : (lang == 4) ? " ESCI "      : " EXIT ";
         const char *l_bk  = (lang == 1) ? " ATRAS "     : (lang == 2) ? " ARR. "      : (lang == 3) ? " RUCK "       : (lang == 4) ? " DIETRO "    : " BACK ";
         const char *l_map = (lang == 1) ? " MAPA "      : (lang == 2) ? " CARTE "     : (lang == 3) ? " KARTE "      : (lang == 4) ? " MAPPA "     : " MAP ";
+        const char *l_fr  = (lang == 1) ? " DISPARO "   : (lang == 2) ? " TIRER "     : (lang == 3) ? " FEUER "      : (lang == 4) ? " SPARA "     : " FIRE ";
+        const char *l_lk  = (lang == 1) ? " FIJAR "     : (lang == 2) ? " VERROU "    : (lang == 3) ? " ZIELEN "     : (lang == 4) ? " MIRA "      : " LOCK ";
+        const char *l_tg  = (lang == 1) ? " OBJETIVO "  : (lang == 2) ? " CIBLE "     : (lang == 3) ? " ZIEL "       : (lang == 4) ? " BERS. "     : " TARGET ";
+        const char *l_rel = (lang == 1) ? " RECARGA "   : (lang == 2) ? " RECH. "     : (lang == 3) ? " NACHL. "     : (lang == 4) ? " RICAR. "    : " RELOAD ";
+        const char *l_wpn = (lang == 1) ? " ARMA "      : (lang == 2) ? " ARME "      : (lang == 3) ? " WAFFE "      : (lang == 4) ? " ARMA "      : " WEAPON ";
+        const char *l_drv = (lang == 1) ? " CONDUCIR "  : (lang == 2) ? " CONDUIRE "  : (lang == 3) ? " FAHREN "     : (lang == 4) ? " GUIDA "     : " DRIVE ";
 
-        std::vector<std::vector<D76OvSpan>> bc{
-            {
-                {kFwd + "/" + kBack, cKey}, {l_gas, cTxt},
-                {kLeft + "/" + kRgt, cKey}, {l_str, cTxt},
-                {kHb, cKey},                {l_hb, cTxt},
-                {kHorn, cKey},              {l_hrn, cTxt},
-            },
-            {
-                {l_cam, cKey}, {l_cm2, cTxt},
-                {kCar, cKey},  {l_ex, cTxt},
-                {kLook, cKey}, {l_bk, cTxt},
-                {kThr, cKey},  {" THRILL ", cTxt},
-                {kMap, cKey},  {l_map, cTxt},
-                {"F1/F2", cDim},
-            },
-        };
-        d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        if (in_combat) {
+            std::vector<std::vector<D76OvSpan>> legend{
+                {
+                    {"DRIVE-BY  ", cCmb},
+                    {"R", cDim},    {"=" + kFire + " ", key_col(1u << 3u)},
+                    {"L", cDim},    {"=" + kAim + " ", key_col(1u << 4u)},
+                    {"\x04", cTri}, {"=" + kCar, key_col(1u << 6u)},
+                }
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+
+            std::vector<std::vector<D76OvSpan>> bc{
+                {
+                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u)},    {l_lk, cTxt},
+                    {kPrev + "/WHL", cKey},       {l_tg, cTxt},
+                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
+                },
+                {
+                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_drv, cTxt},
+                    {kNext, cKey},                {l_wpn, cTxt},
+                    {kCar, key_col(1u << 6u)},    {l_ex, cTxt},
+                    {"F1/F2", cDim},
+                },
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        } else {
+            std::vector<std::vector<D76OvSpan>> legend{
+                {
+                    {"\x01", cCross}, {"=" + kFwd + " ", key_col(1u << 0u)},
+                    {"\x03", cSq},    {"=" + kBack + " ", key_col(1u << 1u)},
+                    {"\x02", cCirc},  {"=" + kHb + " ", key_col(1u << 2u)},
+                    {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u)},
+                }
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+
+            const bool accel_now = (live_mask & (1u << 0u)) != 0u;
+            std::vector<std::vector<D76OvSpan>> bc{
+                {
+                    {kFwd + "/" + kBack, key_col((1u << 0u) | (1u << 1u))}, {l_gas, cTxt},
+                    {kLeft + "/" + kRgt, cKey},                              {l_str, cTxt},
+                    {kHb, key_col(1u << 2u)},                                {l_hb, cTxt},
+                    {kFire, key_col(1u << 3u)},                              {l_fr, cTxt},
+                    {accel_now ? (kFwd + "X2") : kHorn, accel_now ? cAct : key_col(1u << 7u)},
+                    {accel_now ? " NITRO" : l_hrn, accel_now ? cAct : cTxt},
+                },
+                {
+                    {l_cam, cKey},             {l_cm2, cTxt},
+                    {kCar, key_col(1u << 6u)}, {l_ex, cTxt},
+                    {kLook, cKey},             {l_bk, cTxt},
+                    {kThr, cKey},              {" THRILL ", cTxt},
+                    {kMap, cKey},              {l_map, cTxt},
+                    {"F1/F2", cDim},
+                },
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        }
     } else {
-        // ---- ON FOOT ----
-        std::vector<std::vector<D76OvSpan>> legend{
-            {
-                {"L", cDim},      {"=" + kAim + " ", cKey},
-                {"R", cDim},      {"=" + kFire + " ", cKey},
-                {"\x03", cSq},    {"=" + kRel + " ", cKey},
-                {"\x04", cTri},   {"=" + kCar, cKey},
-            }
-        };
-        d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
-
+        // ---- ON FOOT (DYNAMIC: EXPLORATION vs COMBAT) ----
         const char *l_mv  = (lang == 1) ? " MOVER "    : (lang == 2) ? " BOUGER "   : (lang == 3) ? " BEWEGEN " : (lang == 4) ? " MUOVI "   : " MOVE ";
         const char *l_cam = (lang == 1) ? "RATON"      : (lang == 2) ? "SOURIS"     : (lang == 3) ? "MAUS"      : (lang == 4) ? "MOUSE"     : "MOUSE";
         const char *l_cm2 = (lang == 1) ? " CAM "      : (lang == 2) ? " CAM "      : (lang == 3) ? " KAM "     : (lang == 4) ? " CAM "     : " CAM ";
         const char *l_fr  = (lang == 1) ? " DISPARO "  : (lang == 2) ? " TIRER "    : (lang == 3) ? " FEUER "   : (lang == 4) ? " SPARA "   : " FIRE ";
         const char *l_am  = (lang == 1) ? " APUNTAR"   : (lang == 2) ? " VISER"     : (lang == 3) ? " ZIELEN"   : (lang == 4) ? " MIRA"     : " AIM";
+        const char *l_tg  = (lang == 1) ? " OBJETIVO " : (lang == 2) ? " CIBLE "    : (lang == 3) ? " ZIEL "    : (lang == 4) ? " BERS. "   : " TARGET ";
         const char *l_car = (lang == 1) ? " COCHE "    : (lang == 2) ? " VOITURE "  : (lang == 3) ? " AUTO "    : (lang == 4) ? " AUTO "    : " VEHICLE ";
         const char *l_rel = (lang == 1) ? " RECARGA "  : (lang == 2) ? " RECH. "    : (lang == 3) ? " NACHL. "  : (lang == 4) ? " RICAR. "  : " RELOAD ";
         const char *l_wpn = (lang == 1) ? " ARMA "     : (lang == 2) ? " ARME "     : (lang == 3) ? " WAFFE "   : (lang == 4) ? " ARMA "    : " WEAPON ";
         const char *l_map = (lang == 1) ? " MAPA "     : (lang == 2) ? " CARTE "    : (lang == 3) ? " KARTE "   : (lang == 4) ? " MAPPA "   : " MAP ";
 
-        std::vector<std::vector<D76OvSpan>> bc{
+        std::vector<std::vector<D76OvSpan>> legend{
             {
-                {kFwd + kLeft + kBack + kRgt, cKey}, {l_mv, cTxt},
-                {l_cam, cKey},                       {l_cm2, cTxt},
-                {kFire, cKey},                       {l_fr, cTxt},
-                {kAim, cKey},                        {l_am, cTxt},
-            },
-            {
-                {kCar, cKey},               {l_car, cTxt},
-                {kRel, cKey},               {l_rel, cTxt},
-                {kPrev + "/" + kNext, cKey},{l_wpn, cTxt},
-                {kMap, cKey},               {l_map, cTxt},
-                {"F1/F2", cDim},
-            },
+                {in_combat ? "COMBAT  " : "", cCmb},
+                {"L", cDim},      {"=" + kAim + " ", key_col(1u << 4u)},
+                {"R", cDim},      {"=" + kFire + " ", key_col(1u << 3u)},
+                {"\x03", cSq},    {"=" + kRel + " ", key_col(1u << 5u)},
+                {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u)},
+            }
         };
-        d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+
+        if (in_combat) {
+            std::vector<std::vector<D76OvSpan>> bc{
+                {
+                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u)},    {l_am, cTxt},
+                    {" ", cTxt},
+                    {kPrev + "/WHL", cKey},       {l_tg, cTxt},
+                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
+                },
+                {
+                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_mv, cTxt},
+                    {l_cam, cKey},                {l_cm2, cTxt},
+                    {kNext, cKey},                {l_wpn, cTxt},
+                    {"F1/F2", cDim},
+                },
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        } else {
+            std::vector<std::vector<D76OvSpan>> bc{
+                {
+                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_mv, cTxt},
+                    {l_cam, cKey},                {l_cm2, cTxt},
+                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u)},    {l_am, cTxt},
+                },
+                {
+                    {kCar, key_col(1u << 6u)},    {l_car, cTxt},
+                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
+                    {kPrev + "/" + kNext, cKey},  {l_wpn, cTxt},
+                    {kMap, cKey},                 {l_map, cTxt},
+                    {"F1/F2", cDim},
+                },
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
+        }
     }
 
     vcs::GeGpuDrawDescriptor draw = base_draw;
@@ -503,6 +574,243 @@ void d76_render_achievement_toast(const vcs::GeGpuDrawDescriptor &base_draw) noe
     draw_spans_tinted(ttl_spans, bx + pad_x, cy, sc_ttl);
     cy += 7.0f * sc_ttl + 2.2f;
     draw_spans_tinted(sub_spans, bx + pad_x, cy, sc_sub);
+
+    vcs::GeGpuDrawDescriptor draw = base_draw;
+    draw.primitive = 3u;
+    draw.vertex_type = 0u;
+    draw.through = true;
+    draw.widescreen_hud = false;
+    draw.texture_enabled = false;
+    draw.texture_address = 0u;
+    draw.texture_format = 0u;
+    draw.texture_content_signature = 0u;
+    draw.texture_use_alpha = false;
+    draw.texture_double_color = false;
+    draw.color_write_mask = 0u;
+    draw.alpha_test_enabled = false;
+    draw.depth_test_enabled = false;
+    draw.depth_write_enabled = false;
+    draw.stencil_test_enabled = false;
+    draw.fog_enabled = false;
+    draw.clear_mode = false;
+    draw.scissor_x0 = 0;
+    draw.scissor_y0 = 0;
+    draw.scissor_x1 = 479;
+    draw.scissor_y1 = 271;
+    draw.blend_enabled = true;
+    draw.blend_equation = 0u;
+    draw.blend_source_factor = 2u;
+    draw.blend_dest_factor = 3u;
+
+    if (!bg_verts.empty()) {
+        draw.vertex_count = static_cast<std::uint32_t>(bg_verts.size());
+        vcs::ge_gpu_backend_accumulate_color_triangles(draw, bg_verts);
+    }
+    if (!fg_verts.empty()) {
+        draw.vertex_count = static_cast<std::uint32_t>(fg_verts.size());
+        vcs::ge_gpu_backend_accumulate_color_triangles(draw, fg_verts);
+    }
+}
+
+void d76_ov_text(std::vector<vcs::GeGpuVertex> &verts, const char *text,
+                 float x, float y, float scale, std::uint32_t col) {
+    float pen = x;
+    for (const char *p = text; p != nullptr && *p != '\0'; ++p) {
+        d76_ov_glyph(verts, *p, pen, y, scale, col);
+        pen += 6.0f * scale;
+    }
+}
+
+void d76_ov_line(std::vector<vcs::GeGpuVertex> &verts,
+                 float x0, float y0, float x1, float y1,
+                 float thickness, std::uint32_t col) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-4f) {
+        const float half = thickness * 0.5f;
+        d76_ov_quad(verts, x0 - half, y0 - half, x0 + half, y0 + half, col);
+        return;
+    }
+    const float nx = (-dy / len) * (thickness * 0.5f);
+    const float ny = (dx / len) * (thickness * 0.5f);
+    vcs::GeGpuVertex a{}, b{}, c{}, d{};
+    a.x = x0 + nx; a.y = y0 + ny; a.z = 0.0f; a.rgba = col;
+    b.x = x1 + nx; b.y = y1 + ny; b.z = 0.0f; b.rgba = col;
+    c.x = x1 - nx; c.y = y1 - ny; c.z = 0.0f; c.rgba = col;
+    d.x = x0 - nx; d.y = y0 - ny; d.z = 0.0f; d.rgba = col;
+    verts.push_back(a); verts.push_back(b); verts.push_back(c);
+    verts.push_back(a); verts.push_back(c); verts.push_back(d);
+}
+
+// Performance [F3] overlay ported from Most Wanted ReLifted (DebugOverlayDialog):
+// dark slate panel with title bar, smoothed FPS / frame time / resolution,
+// CPU draws + GPU timing, and a 120-frame orange frame-time graph (0..50 ms).
+struct D76PerfOverlayState {
+    static constexpr std::size_t kHistorySize = 120u;
+    std::array<float, kHistorySize> history{};
+    std::size_t history_idx{0u};
+    std::uint64_t last_sample{0u};
+    bool has_prev{false};
+    std::chrono::steady_clock::time_point last_window{};
+    std::uint64_t window_frames{0u};
+    double smooth_ms{0.0};
+    double fps{0.0};
+    double frame_time_ms{0.0};
+};
+
+D76PerfOverlayState &d76_perf_overlay_state() noexcept {
+    static D76PerfOverlayState st;
+    return st;
+}
+
+void d76_reset_perf_overlay() noexcept {
+    D76PerfOverlayState &st = d76_perf_overlay_state();
+    st.has_prev = false;
+    st.smooth_ms = 0.0;
+}
+
+void d76_render_perf_overlay(const vcs::GeGpuDrawDescriptor &base_draw) {
+    std::uint64_t total = 0u;
+    double interval_ms = 0.0;
+    double cpu_draw_ms = 0.0;
+    double gpu_ms = 0.0;
+    std::uint32_t width = 480u;
+    std::uint32_t height = 272u;
+    vcs::d76_perf_snapshot(total, interval_ms, cpu_draw_ms, gpu_ms, width, height);
+
+    D76PerfOverlayState &st = d76_perf_overlay_state();
+    const auto now = std::chrono::steady_clock::now();
+    if (!st.has_prev) {
+        st.has_prev = true;
+        st.last_window = now;
+        st.window_frames = total;
+    } else {
+        const double dt_ms = std::chrono::duration<double, std::milli>(now - st.last_window).count();
+        const double window_target_ms = (st.smooth_ms <= 0.0) ? 250.0 : 1000.0;
+        if (dt_ms >= window_target_ms) {
+            const std::uint64_t done = (total >= st.window_frames) ? (total - st.window_frames) : 0u;
+            st.last_window = now;
+            st.window_frames = total;
+            if (done == 0u) {
+                st.smooth_ms = 0.0;
+                st.fps = 0.0;
+                st.frame_time_ms = dt_ms;
+            } else {
+                const double ms_per_frame = dt_ms / static_cast<double>(done);
+                st.smooth_ms = (st.smooth_ms <= 0.0 || dt_ms > 5000.0)
+                    ? ms_per_frame
+                    : (st.smooth_ms + ms_per_frame) * 0.5;
+                st.frame_time_ms = st.smooth_ms;
+                st.fps = (st.smooth_ms > 0.0) ? (1000.0 / st.smooth_ms) : 0.0;
+            }
+        }
+    }
+
+    if (total != 0u && st.last_sample != total) {
+        st.last_sample = total;
+        st.history[st.history_idx] = static_cast<float>(interval_ms);
+        st.history_idx = (st.history_idx + 1u) % D76PerfOverlayState::kHistorySize;
+    }
+
+    // Exact Most Wanted ReLifted DebugOverlayDialog color palette.
+    constexpr std::uint32_t cTitleBg  = d76_rgba(53, 70, 94, 245);
+    constexpr std::uint32_t cWinBg    = d76_rgba(12, 17, 26, 230);
+    constexpr std::uint32_t cBorder   = d76_rgba(45, 59, 78, 255);
+    constexpr std::uint32_t cFrameBg  = d76_rgba(32, 43, 60, 235);
+    constexpr std::uint32_t cPlotLine = d76_rgba(255, 164, 83, 255);
+    constexpr std::uint32_t cGridLine = d76_rgba(65, 84, 110, 115);
+    constexpr std::uint32_t cText     = d76_rgba(240, 245, 255, 255);
+    constexpr std::uint32_t cTextDim  = d76_rgba(195, 208, 226, 255);
+
+    static thread_local std::vector<vcs::GeGpuVertex> bg_verts;
+    static thread_local std::vector<vcs::GeGpuVertex> fg_verts;
+    bg_verts.clear();
+    fg_verts.clear();
+    bg_verts.reserve(256u);
+    fg_verts.reserve(4096u);
+
+    const float x0 = 4.0f;
+    const float y0 = 4.0f;
+    const float w  = 134.0f;
+    const float h  = 60.0f;
+    const float x1 = x0 + w;
+    const float y1 = y0 + h;
+    const float title_h = 8.4f;
+    const float bw = 0.6f;
+
+    // Outer border & window background.
+    d76_ov_quad(bg_verts, x0 - bw, y0 - bw, x1 + bw, y1 + bw, cBorder);
+    d76_ov_quad(bg_verts, x0, y0, x1, y1, cWinBg);
+    // Title bar.
+    d76_ov_quad(bg_verts, x0, y0, x1, y0 + title_h, cTitleBg);
+    d76_ov_quad(bg_verts, x0, y0 + title_h, x1, y0 + title_h + 0.45f, cBorder);
+
+    // Title text: "PERFORMANCE  [F3]"
+    d76_ov_text(fg_verts, "PERFORMANCE  [F3]", x0 + 3.5f, y0 + 2.3f, 0.54f, cText);
+
+    // Row 1: "%.1f FPS   %.2f MS   %uX%u"
+    char line1[64]{};
+    if (st.fps > 0.0) {
+        std::snprintf(line1, sizeof(line1), "%.1f FPS  %.2f MS  %uX%u",
+                      std::clamp(st.fps, 0.0, 9999.9),
+                      std::clamp(st.frame_time_ms, 0.0, 999.99),
+                      width, height);
+    } else {
+        std::snprintf(line1, sizeof(line1), "--.- FPS  --.-- MS  %uX%u", width, height);
+    }
+    d76_ov_text(fg_verts, line1, x0 + 3.5f, y0 + title_h + 2.8f, 0.50f, cText);
+
+    // Row 2: "CPU DRAWS %.2f MS   GPU %.2f MS"
+    char line2[64]{};
+    if (gpu_ms > 0.0) {
+        std::snprintf(line2, sizeof(line2), "CPU DRAWS %.2f MS  GPU %.2f MS",
+                      std::clamp(cpu_draw_ms, 0.0, 999.99),
+                      std::clamp(gpu_ms, 0.0, 999.99));
+    } else {
+        std::snprintf(line2, sizeof(line2), "CPU DRAWS %.2f MS  GPU N/A",
+                      std::clamp(cpu_draw_ms, 0.0, 999.99));
+    }
+    d76_ov_text(fg_verts, line2, x0 + 3.5f, y0 + title_h + 8.8f, 0.48f, cTextDim);
+
+    // PlotLines graph box (120 samples, 0..50 ms scale).
+    const float gx0 = x0 + 3.5f;
+    const float gy0 = y0 + title_h + 15.2f;
+    const float gx1 = x1 - 3.5f;
+    const float gy1 = y1 - 3.0f;
+    const float gw  = gx1 - gx0;
+    const float gh  = gy1 - gy0;
+
+    d76_ov_quad(bg_verts, gx0 - 0.4f, gy0 - 0.4f, gx1 + 0.4f, gy1 + 0.4f, cBorder);
+    d76_ov_quad(bg_verts, gx0, gy0, gx1, gy1, cFrameBg);
+
+    // Subtle 16.67 ms (60 FPS) reference line.
+    const float ref60_y = gy1 - (16.667f / 50.0f) * gh;
+    d76_ov_quad(bg_verts, gx0, ref60_y, gx1, ref60_y + 0.35f, cGridLine);
+
+    // 120-sample orange polyline (oldest -> newest).
+    constexpr std::size_t N = D76PerfOverlayState::kHistorySize;
+    const float step_x = gw / static_cast<float>(N - 1u);
+    auto sample_y = [&](std::size_t i) -> float {
+        const std::size_t idx = (st.history_idx + i) % N;
+        const float ms = std::clamp(st.history[idx], 0.0f, 50.0f);
+        return gy1 - (ms / 50.0f) * (gh - 1.0f) - 0.5f;
+    };
+    float prev_x = gx0;
+    float prev_y = sample_y(0u);
+    for (std::size_t i = 1u; i < N; ++i) {
+        const float cx = gx0 + static_cast<float>(i) * step_x;
+        const float cy = sample_y(i);
+        d76_ov_line(fg_verts, prev_x, prev_y, cx, cy, 0.65f, cPlotLine);
+        prev_x = cx;
+        prev_y = cy;
+    }
+
+    // Centered graph overlay label: "FRAME TIME (MS)"
+    const char *plot_lbl = "FRAME TIME (MS)";
+    const float lbl_sc = 0.44f;
+    const float lbl_w = static_cast<float>(std::strlen(plot_lbl)) * 6.0f * lbl_sc;
+    d76_ov_text(fg_verts, plot_lbl, gx0 + (gw - lbl_w) * 0.5f, gy0 + 1.8f, lbl_sc, cTextDim);
 
     vcs::GeGpuDrawDescriptor draw = base_draw;
     draw.primitive = 3u;

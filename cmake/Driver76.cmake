@@ -16,7 +16,7 @@ function(driver76_profile)
     file(READ "${src}/sim_controls_patch.inl" sim_controls_patch)
     file(READ "${src}/achievements_runtime.inl" achievements_runtime)
     string(REPLACE "#include \"vcs_camera_input.hpp\""
-        "#include \"vcs_camera_input.hpp\"\n#include \"vcs_fps_overlay.hpp\"\n#include \"vcs_runtime_log.hpp\"\n#include \"${src}/achievements.hpp\"\nnamespace vcs { void d76_note_savedata_activity() noexcept; bool d76_wait_while_unfocused() noexcept; }"
+        "#include \"vcs_camera_input.hpp\"\n#include \"vcs_fps_overlay.hpp\"\n#include \"vcs_runtime_log.hpp\"\n#include \"${src}/achievements.hpp\"\nnamespace vcs { void d76_note_savedata_activity() noexcept; bool d76_wait_while_unfocused() noexcept; void d76_perf_record_frame(std::uint64_t, std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t) noexcept; }"
         host "${host}")
     set(anchor "static const auto tick_now = current_tick;")
     string(FIND "${host}" "${anchor}" pos)
@@ -597,6 +597,9 @@ void report_disc_read_stats() {]=] host "${host}")
     string(REPLACE "${keydown_anchor}"
         "    case WM_KEYDOWN:\n        if ((wparam == VK_F1 || wparam == VK_F2) && (lparam & (1LL << 30)) == 0) {\n            d76_controls_overlay_toggle();\n        } else if (wparam == VK_F3 && (lparam & (1LL << 30)) == 0) {\n            d76_fps_overlay_toggle();\n        }\n        return 0;"
         window_src "${window_src}")
+    string(REPLACE "    case WM_MOUSEWHEEL:\n        state.wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA,\n                              std::memory_order_relaxed);\n        return 0;"
+        "    case WM_MOUSEWHEEL:\n        state.wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA,\n                              std::memory_order_relaxed);\n        if (state.focused.load(std::memory_order_relaxed)) {\n            d76_on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wparam));\n        }\n        return 0;"
+        window_src "${window_src}")
     set(close_anchor "    case WM_CLOSE:\n        state.close_requested.store(true, std::memory_order_relaxed);\n        return 0;\n    case WM_DESTROY:\n        PostQuitMessage(0);\n        return 0;")
     set(timer_anchor "    case WM_TIMER: {\n        if (wparam != kStatusTimer) break;")
     set(setcursor_anchor "        if (LOWORD(lparam) == HTCLIENT) {\n            SetCursor(nullptr);\n            return TRUE;\n        }")
@@ -656,13 +659,13 @@ void report_disc_read_stats() {]=] host "${host}")
         message(FATAL_ERROR "Cannot find keyboard poll block in display_window.cpp")
     endif()
     string(REPLACE "${kb_poll_anchor}"
-        "    if (!state.focused.load(std::memory_order_relaxed)) { g_d76_horn_down.store(false, std::memory_order_relaxed); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }\n\n    bool d76_horn = false;\n    float d76_pad_rx = 0.0f;\n    float d76_pad_ry = 0.0f;\n    d76_apply_keyboard_bindings(input, d76_horn);"
+        "    if (!state.focused.load(std::memory_order_relaxed)) { g_d76_horn_down.store(false, std::memory_order_relaxed); g_d76_veh_reload_down.store(false, std::memory_order_relaxed); d76_note_live_input(false, 0u); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }\n\n    bool d76_horn = false;\n    bool d76_veh_reload = false;\n    float d76_pad_rx = 0.0f;\n    float d76_pad_ry = 0.0f;\n    d76_apply_keyboard_bindings(input, d76_horn, d76_veh_reload);"
         window_src "${window_src}")
     string(REPLACE "if (!display_window_enabled()) return publish();"
-        "if (!display_window_enabled()) { g_d76_horn_down.store(false, std::memory_order_relaxed); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }"
+        "if (!display_window_enabled()) { g_d76_horn_down.store(false, std::memory_order_relaxed); g_d76_veh_reload_down.store(false, std::memory_order_relaxed); d76_note_live_input(false, 0u); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }"
         window_src "${window_src}")
     string(REPLACE "if (!state.ready.load(std::memory_order_acquire)) return publish();"
-        "if (!state.ready.load(std::memory_order_acquire)) { g_d76_horn_down.store(false, std::memory_order_relaxed); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }"
+        "if (!state.ready.load(std::memory_order_acquire)) { g_d76_horn_down.store(false, std::memory_order_relaxed); g_d76_veh_reload_down.store(false, std::memory_order_relaxed); d76_note_live_input(false, 0u); d76_camera_set_pad_state(0.0f, 0.0f, false); return publish(); }"
         window_src "${window_src}")
     set(move_start "    int move_x = 0;\n    int move_y = 0;\n    if (key_down(kMoveLeft)) move_x -= 1;\n    if (key_down(kMoveRight)) move_x += 1;\n    if (!driving) {\n        if (key_down(kMoveForward)) move_y -= 1;\n        if (key_down(kMoveBack)) move_y += 1;\n    } else {")
     set(drive_anchor "    input.accelerate = key_down(kMoveForward);\n    input.brake = key_down(kMoveBack);\n    // Left Alt is San Andreas' walk modifier: half deflection instead of full.\n    const int reach = key_down(VK_LMENU) ? 60 : 127;")
@@ -699,7 +702,7 @@ void report_disc_read_stats() {]=] host "${host}")
         message(FATAL_ERROR "Cannot find display_window_input tail in display_window.cpp")
     endif()
     string(REPLACE "${end_input_anchor}"
-        "    g_d76_horn_down.store(d76_horn, std::memory_order_relaxed);\n    d76_camera_set_pad_state(d76_pad_rx, d76_pad_ry, input.accelerate || input.brake || input.analog_x != 128u);\n    return publish();\n}\n\nbool d76_horn_down() noexcept {\n    return g_d76_horn_down.load(std::memory_order_relaxed);\n}\n\nbool d76_wait_while_unfocused() noexcept {\n    if (!display_window_enabled()) return false;\n    WindowState &state = window_state();\n    if (!state.ready.load(std::memory_order_acquire)) return false;\n    if (state.focused.load(std::memory_order_acquire) ||\n        state.close_requested.load(std::memory_order_acquire)) {\n        return false;\n    }\n    std::unique_lock<std::mutex> lock(g_d76_focus_mutex);\n    while (!state.focused.load(std::memory_order_acquire) &&\n           !state.close_requested.load(std::memory_order_acquire)) {\n        g_d76_focus_cv.wait_for(lock, std::chrono::milliseconds(50), [&state] {\n            return state.focused.load(std::memory_order_acquire) ||\n                   state.close_requested.load(std::memory_order_acquire);\n        });\n        if (!state.focused.load(std::memory_order_acquire) &&\n            !state.close_requested.load(std::memory_order_acquire)) {\n            const HWND hwnd = state.window.load(std::memory_order_acquire);\n            if (hwnd != nullptr && GetForegroundWindow() == hwnd) {\n                state.focused.store(true, std::memory_order_release);\n                d76_audio_set_focus_muted(false);\n                break;\n            }\n        }\n    }\n    return true;\n}\n\nbool display_window_close_requested() {"
+        "    g_d76_horn_down.store(d76_horn, std::memory_order_relaxed);\n    g_d76_veh_reload_down.store(d76_veh_reload, std::memory_order_relaxed);\n    d76_camera_set_pad_state(d76_pad_rx, d76_pad_ry, input.accelerate || input.brake || input.analog_x != 128u);\n    return publish();\n}\n\nbool d76_horn_down() noexcept {\n    return g_d76_horn_down.load(std::memory_order_relaxed);\n}\n\nbool d76_veh_reload_down() noexcept {\n    return g_d76_veh_reload_down.load(std::memory_order_relaxed);\n}\n\nbool d76_wait_while_unfocused() noexcept {\n    if (!display_window_enabled()) return false;\n    WindowState &state = window_state();\n    if (!state.ready.load(std::memory_order_acquire)) return false;\n    if (state.focused.load(std::memory_order_acquire) ||\n        state.close_requested.load(std::memory_order_acquire)) {\n        return false;\n    }\n    std::unique_lock<std::mutex> lock(g_d76_focus_mutex);\n    while (!state.focused.load(std::memory_order_acquire) &&\n           !state.close_requested.load(std::memory_order_acquire)) {\n        g_d76_focus_cv.wait_for(lock, std::chrono::milliseconds(50), [&state] {\n            return state.focused.load(std::memory_order_acquire) ||\n                   state.close_requested.load(std::memory_order_acquire);\n        });\n        if (!state.focused.load(std::memory_order_acquire) &&\n            !state.close_requested.load(std::memory_order_acquire)) {\n            const HWND hwnd = state.window.load(std::memory_order_acquire);\n            if (hwnd != nullptr && GetForegroundWindow() == hwnd) {\n                state.focused.store(true, std::memory_order_release);\n                d76_audio_set_focus_muted(false);\n                break;\n            }\n        }\n    }\n    return true;\n}\n\nbool display_window_close_requested() {"
         window_src "${window_src}")
     string(REPLACE "bool display_window_close_requested() { return false; }"
         "bool d76_wait_while_unfocused() noexcept { return false; }\nbool display_window_close_requested() { return false; }"
@@ -950,13 +953,16 @@ void report_disc_read_stats() {]=] host "${host}")
             message(FATAL_ERROR "Cannot find controller update hook L_08A2B534 in generated_unit_${d76_ctrl_uid}.cpp")
         endif()
         string(REPLACE "${u68_hdr}"
-            "${u68_hdr}\n#include <algorithm>\nnamespace vcs { int vcs_camera_axis_x() noexcept; int vcs_camera_axis_y() noexcept; bool d76_horn_down() noexcept; }"
+            "${u68_hdr}\n#include <algorithm>\nnamespace vcs { int vcs_camera_axis_x() noexcept; int vcs_camera_axis_y() noexcept; bool d76_horn_down() noexcept; bool d76_veh_reload_down() noexcept; }"
             d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
         string(REPLACE "${u68_anchor}" [=[L_08A2B534:
     {
         const std::uint8_t d76_horn_val = vcs::d76_horn_down() ? 255u : 0u;
         aot_mem.aot_store8(d76_gpr[17] + 128u, d76_horn_val);
         aot_mem.aot_store8(d76_gpr[17] + 166u, d76_horn_val);
+        const std::uint8_t d76_veh_reload_val = vcs::d76_veh_reload_down() ? 255u : 0u;
+        aot_mem.aot_store8(d76_gpr[17] + 129u, d76_veh_reload_val);
+        aot_mem.aot_store8(d76_gpr[17] + 167u, d76_veh_reload_val);
         const float d76_rx = std::clamp(static_cast<float>(vcs::vcs_camera_axis_x()) / 127.0f, -1.0f, 1.0f);
         const float d76_ry = std::clamp(static_cast<float>(vcs::vcs_camera_axis_y()) / 127.0f, -1.0f, 1.0f);
         const std::uint32_t d76_rxb = __builtin_bit_cast(std::uint32_t, d76_rx);
@@ -968,6 +974,36 @@ void report_disc_read_stats() {]=] host "${host}")
     }
     d76_gpr[2] = (d76_gpr[18] | 0u);]=]
             d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
+
+        # Make the yellow objective indicator circle / marker pulse timers
+        # (L_0894889C and L_0893C944) frame-rate independent: both add a fixed
+        # 0.1f per rendered frame assuming 30 FPS PSP, causing rapid flickering
+        # at 150-400 FPS in Unlimited mode.
+        d76_unit_for_addr(0x0894889C d76_beacon1_uid)
+        d76_load_unit("${d76_beacon1_uid}")
+        set(beacon1_anchor "L_089488A8:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[6]);")
+        string(FIND "${d76_patched_unit_${d76_beacon1_uid}}" "${beacon1_anchor}" b1_pos)
+        if(b1_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find objective marker pulse anchor L_089488A8 in generated_unit_${d76_beacon1_uid}.cpp")
+        endif()
+        string(REPLACE "#include <limits>" "#include <limits>\nnamespace vcs { float d76_realtime_step_30hz(float) noexcept; }"
+            d76_patched_unit_${d76_beacon1_uid} "${d76_patched_unit_${d76_beacon1_uid}}")
+        string(REPLACE "${beacon1_anchor}"
+            "L_089488A8:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[6]));"
+            d76_patched_unit_${d76_beacon1_uid} "${d76_patched_unit_${d76_beacon1_uid}}")
+
+        d76_unit_for_addr(0x0893C944 d76_beacon2_uid)
+        d76_load_unit("${d76_beacon2_uid}")
+        set(beacon2_anchor "L_0893C944:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[4]);")
+        string(FIND "${d76_patched_unit_${d76_beacon2_uid}}" "${beacon2_anchor}" b2_pos)
+        if(b2_pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find marker pulse anchor L_0893C944 in generated_unit_${d76_beacon2_uid}.cpp")
+        endif()
+        string(REPLACE "#include <limits>" "#include <limits>\nnamespace vcs { float d76_realtime_step_30hz(float) noexcept; }"
+            d76_patched_unit_${d76_beacon2_uid} "${d76_patched_unit_${d76_beacon2_uid}}")
+        string(REPLACE "${beacon2_anchor}"
+            "L_0893C944:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[4]));"
+            d76_patched_unit_${d76_beacon2_uid} "${d76_patched_unit_${d76_beacon2_uid}}")
 
         # Direct mouse & right-stick camera look for both on-foot (CCharacterCamera::Update
         # at L_08A12EAC) and in-vehicle chase/bonnet cameras (CChaseCamera_LookAround at

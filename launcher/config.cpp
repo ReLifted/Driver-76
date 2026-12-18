@@ -179,9 +179,6 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
                     s.frame_rate = std::clamp(parse_int(v, s.frame_rate), 30, 240);
                 }
             }
-        } else if (section == "Audio") {
-            if (k == "Enabled") s.audio_enabled = parse_bool(v, s.audio_enabled);
-            else if (k == "Volume") s.audio_volume = std::clamp(parse_int(v, s.audio_volume), 0, 100);
         } else if (section == "Controls") {
             if (k == "MouseSensitivity") s.mouse_sensitivity = std::clamp(parse_int(v, s.mouse_sensitivity), 1, 50);
             else if (k == "InvertCameraY") s.invert_camera_y = parse_bool(v, s.invert_camera_y);
@@ -231,8 +228,8 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
         {"FrameRate", std::to_string(s.frame_rate)},
     };
     updates["Audio"] = {
-        {"Enabled", bool_str(s.audio_enabled)},
-        {"Volume", std::to_string(s.audio_volume)},
+        {"Enabled", "true"},
+        {"Volume", "100"},
     };
     updates["Controls"] = {
         {"MouseSensitivity", std::to_string(s.mouse_sensitivity)},

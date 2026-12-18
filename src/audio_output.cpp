@@ -565,8 +565,7 @@ bool audio_output_enabled() {
     static const bool enabled = [] {
         if (const char *text = std::getenv("PSPRECOMP_AUDIO"))
             return *text != '\0' && std::string(text) != "0";
-        const VcsConfiguration &configuration = vcs_configuration();
-        return !configuration.initialized || configuration.audio.enabled;
+        return true;
     }();
     return enabled;
 }
@@ -627,9 +626,8 @@ void audio_output_submit(std::span<const std::int16_t> pcm, std::uint32_t frames
         stream.resampler.reset(source_rate, stereo);
     }
 
-    const std::uint32_t master = vcs_configuration().audio.volume;
-    const std::int64_t left_gain = (static_cast<std::int64_t>(left) * master) / 100;
-    const std::int64_t right_gain = (static_cast<std::int64_t>(right) * master) / 100;
+    const std::int64_t left_gain = static_cast<std::int64_t>(left);
+    const std::int64_t right_gain = static_cast<std::int64_t>(right);
     const std::uint64_t ring_limit = state.output_frame + kRingFrames - kBlockFrames;
 
     stream.resampler.process(pcm, frames, stereo, source_rate,

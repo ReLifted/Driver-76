@@ -85,7 +85,6 @@ int main() {
     s.msaa = 4;
     s.anisotropic_filtering = 16;
     s.monitor = 1;
-    s.audio_volume = 75;
     s.mouse_sensitivity = 18;
     s.invert_camera_y = true;
     s.modern_gamepad_triggers = true;
@@ -103,7 +102,6 @@ int main() {
     assert(reloaded.internal_width == 3840 && reloaded.internal_height == 2160);
     assert(reloaded.msaa == 4 && reloaded.anisotropic_filtering == 16);
     assert(reloaded.monitor == 1);
-    assert(reloaded.audio_volume == 75);
     assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
     assert(reloaded.modern_gamepad_triggers == true);
     assert(reloaded.show_controls_overlay == true);
@@ -126,6 +124,8 @@ int main() {
     std::string raw((std::istreambuf_iterator<char>(check_in)), std::istreambuf_iterator<char>());
     assert(raw.find("; keep this comment") != std::string::npos);
     assert(raw.find("CustomKey=keep") != std::string::npos);
+    assert(raw.find("Enabled=true") != std::string::npos);
+    assert(raw.find("Volume=100") != std::string::npos);
 
     // 2. Round-trip launcher.ini.
     const auto lini = tmp / "launcher.ini";

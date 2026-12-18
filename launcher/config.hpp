@@ -31,10 +31,6 @@ struct LauncherSettings {
     // Timing (0 = Unlimited)
     int frame_rate = 0;
 
-    // Audio
-    bool audio_enabled = true;
-    int audio_volume = 100;
-
     // Controls
     int mouse_sensitivity = 12;
     bool invert_camera_y = false;

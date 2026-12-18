@@ -419,7 +419,7 @@ function(driver76_apply_ge_fixes sources_var)
                     "    const bool show_fps_now = enabled();\n    const bool show_ctrl_now = d76_controls_overlay_visible();\n    const bool show_ach_now = d76_achievement_toast_active();\n    if ((!show_fps_now && !show_ctrl_now && !show_ach_now) || !ge_gpu_backend_graphics_ready()) {\n        clear_targets();\n        return;\n    }\n\n    const std::uint32_t target = selected_framebuffer & 0x001FFFF0u;\n    TargetCandidate *found = find_target(target);"
                     tu_src "${tu_src}")
                 string(REPLACE "    GeGpuDrawDescriptor draw = found->draw;\n    clear_targets();"
-                    "    GeGpuDrawDescriptor draw = found->draw;\n    clear_targets();\n    if (show_ctrl_now) d76_render_controls_overlay(draw);\n    if (show_ach_now) d76_render_achievement_toast(draw);\n    if (!show_fps_now) { g_measurement_start = {}; g_measurement_frames = 0u; return; }"
+                    "    GeGpuDrawDescriptor draw = found->draw;\n    clear_targets();\n    if (show_ctrl_now) d76_render_controls_overlay(draw);\n    if (show_ach_now) d76_render_achievement_toast(draw);\n    if (show_fps_now) d76_render_perf_overlay(draw);\n    else d76_reset_perf_overlay();\n    return;"
                     tu_src "${tu_src}")
                 string(REPLACE "    emit_text(vertices, label, 9.0f, 9.0f, 1.5f, 0xFF000000u);\n    emit_text(vertices, label, 8.0f, 8.0f, 1.5f, 0xFFE8F8FFu);"
                     "    emit_text(vertices, label, 5.6f, 5.6f, 0.85f, 0xFF000000u);\n    emit_text(vertices, label, 5.0f, 5.0f, 0.85f, 0xFFE8F8FFu);"

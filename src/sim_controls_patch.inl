@@ -40,6 +40,9 @@ static void d76_patch_sim_controls_if_present(std::uint8_t *buffer, std::size_t 
             "ACTION\tVehicle_Horn\r\n\tBUTTON\r\n\tBUTTON_CIRCLE\r\n\tBUTTON_CROSS\r\nEND",
             "ACTION\tVehicle_Horn\r\n\tBUTTON\r\n\tBUTTON_LEFT_THUMB\r\nEND") &&
         replace_once(
+            "ACTION\tVehicle_Reload\r\n\tBUTTON\r\n\tNULL\r\nEND",
+            "ACTION\tVehicle_Reload\r\n\tBUTTON\r\n\tBUTTON_RIGHT_THUMB\r\nEND") &&
+        replace_once(
             "ACTION\tCharacter_Look_LeftRight\r\n\tAXIS\r\n\tBUTTON_SQUARE\r\n\tBUTTON_CIRCLE\r\nEND",
             "ACTION\tCharacter_Look_LeftRight\r\n\tAXIS\r\n\t-STICK_RIGHT_HORZ\r\n\t+STICK_RIGHT_HORZ\r\nEND") &&
         replace_once(

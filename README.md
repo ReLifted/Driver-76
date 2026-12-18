@@ -1,121 +1,186 @@
-<p align="center">
-  <img src="assets/driver76-logo.png" alt="Driver '76 ReLifted" width="320">
-</p>
+<div align="center">
 
-# Driver '76 ReLifted — Native PC Port (Windows x64)
+<img alt="Driver ’76 ReLifted" src="assets/driver76-logo.png" width="440">
 
-A native Windows x64 port of **Driver '76** (European PSP release `ULES-00740` v1.01) built with static AOT recompilation to C++20 via [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) and DirectX 12 rendering.
+# Driver ’76 ReLifted
 
-> This repository **does not include** the ISO or any copyrighted game files. You must provide your own legally owned PSP copy.
+**Native Windows x64 recompilation of Driver ’76 (2007, PSP)**
 
-## Current Status
+*DirectX 12 · Unlimited FPS · Mouse and gamepad controls · Offline achievements*
 
-- [ReLifted Launcher](https://github.com/ReLifted/Launcher) opens Driver '76 in your shared library. The original game launcher provides built-in SHA-256 ISO verification and extraction, multi-save playthrough manager (`SAVEDATA` + isolated `SAVEDATA_SLOTS`), language/profile selection, DirectX 12 graphics settings (4K / Desktop / 1440p / 1080p, FSR/DLSS, MSAA, SMAA, AF, VSync, GPU adapter picker), audio volume, and customizable PC controls.
-- Standalone per-user Windows x64 GUI Installer (**`Driver76-ReLifted-0.1.0-Setup.exe`**) with LZX:21 compression, Start Menu & Desktop shortcuts, Add/Remove Programs integration, and a save-preserving `Uninstall.exe`.
-- Clean portable Windows x64 folder layout (`Driver 76 ReLifted.exe`, `relifted.game.json` and `data\`) bundling FFmpeg, SDL3, and MSVC x64 CRT redistributable DLLs — zero `.bat` scripts, Python, or compiler tools required to play.
-- SHA-256 verification of the `ULES-00740` v1.01 image and safe extraction of the 15 disc files plus indexing of `ALL.PSP` (2,638 assets, 52 PMF videos, and 161 ATRAC3 audio tracks).
-- Native Windows x64 boot on DirectX 12, configurable European language selection (`en`, `es`, `fr`, `de`, `it`), virtual Memory Stick (`SAVEDATA/`) profile creation/loading, PSMF/PMF video playback, FFmpeg ATRAC3 audio decoding, and VBlank sub-interrupt (`#0`) hardware-transformed 3D rendering.
+[![Windows x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows)](https://github.com/ReLifted/Driver-76/releases/latest)
+[![DirectX 12](https://img.shields.io/badge/Renderer-DirectX%2012-AC162C?style=for-the-badge)](#performance--benchmarks)
+[![Offline](https://img.shields.io/badge/Gameplay-Offline-2EA043?style=for-the-badge)](#getting-started)
+
+[Screenshots](#screenshots) · [Performance](#performance--benchmarks) · [Getting Started](#getting-started) · [Launcher & Controls](#launcher-controls--overlays) · [Achievements](#local-achievements) · [Building](#build-from-source)
+
+</div>
+
+---
+
+**Driver ’76 ReLifted** uses [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) to translate the European PSP executable to C++20 ahead of time. The Windows build uses a native DirectX 12 renderer, SDL3 gamepad input, and FFmpeg for PMF video and ATRAC3 audio.
+
+> [!IMPORTANT]
+> Use your own European PSP disc image, **`ULES-00740` v1.01**. The project supplies the source code and tools. You supply the game files. Gameplay and achievements work offline after import.
+
+---
+
+## Screenshots
+
+Captured in-game at **1920 × 1080** with native DirectX 12 and uncapped FPS (`F3` performance HUD visible in the top-left corner):
+
+| Manhattan night chase (376.7 FPS · 2.65 ms) | Daytime NYC & pedestrians (215.6 FPS · 4.64 ms) |
+| :---: | :---: |
+| ![Manhattan night chase with Performance overlay](assets/screenshots/manhattan-night-chase.png) | ![Daytime NYC skyline and pedestrians with Performance overlay](assets/screenshots/nyc-skyline-driving.png) |
+| **Bridge & foliage (290.6 FPS · 3.44 ms)** | **On-foot action in Manhattan (225.0 FPS · 4.45 ms)** |
+| ![Stone archway bridge driving with Performance overlay](assets/screenshots/stone-bridge-driving.png) | ![On-foot night action in Manhattan with Performance overlay](assets/screenshots/manhattan-on-foot.png) |
+
+---
+
+## Performance & Benchmarks
+
+**Unlimited** is the default FPS setting. Press **F3** to toggle the performance overlay, or set a frame limit under **Graphics**.
+
+### Uncapped FPS (Unlimited frame limit — default PC preset, 1920 × 1080)
+
+| Scenario | Min FPS | Average FPS | Peak FPS | Avg. Frame Time | Speedup vs. PSP (30 FPS) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Menus / boot** | 764 FPS | **~880 FPS** | 999 FPS | ~1.1 ms | **29.3x** |
+| **Manhattan night chase** | 190 FPS | **290 FPS** | 377 FPS | ~3.4 ms | **9.7x** |
+| **Suburbs & bridge driving** | 200 FPS | **270 FPS** | 314 FPS | ~3.7 ms | **9.0x** |
+| **NYC highway & city driving** | 190 FPS | **265 FPS** | 315 FPS | ~3.8 ms | **8.8x** |
+| **In-engine cutscenes** | 164 FPS | **230 FPS** | 276 FPS | ~4.3 ms | **7.7x** |
+| **On-foot action (Manhattan night)** | 190 FPS | **220 FPS** | 240 FPS | ~4.5 ms | **7.3x** |
+
+### Captured screenshot breakdown (1920 × 1080)
+
+| Scenario | FPS | Frame Time | CPU Draws | GPU Time | Speedup vs. PSP (30 FPS) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Menus / boot** | **764–999 FPS** | ~1.0–1.3 ms | — | — | **25.5–33.3x** |
+| **Manhattan night chase** | **376.7 FPS** | 2.65 ms | 4.99 ms | 0.64 ms | **12.6x** |
+| **Bridge & foliage driving** | **290.6 FPS** | 3.44 ms | 2.92 ms | 0.40 ms | **9.7x** |
+| **NYC highway driving** | **265.4 FPS** | 3.77 ms | 4.19 ms | 0.48 ms | **8.8x** |
+| **On-foot action (Manhattan night)** | **225.0 FPS** | 4.45 ms | 4.07 ms | 0.51 ms | **7.5x** |
+| **Daytime NYC & pedestrians** | **215.6 FPS** | 4.64 ms | 4.12 ms | 0.47 ms | **7.2x** |
+
+### Optimization comparison (1920 × 1080 with SMAA, diagnostics enabled)
+
+| Scenario | Before optimization | After optimization | Average frame time after |
+| --- | ---: | ---: | ---: |
+| NYC driving | 101.4 FPS | **165.4 FPS** | 6.05 ms |
+| In-engine cutscene | 116.8 FPS | **156.7 FPS** | 6.38 ms |
+
+Actual performance depends on your hardware, settings, and scene.
+
+---
+
+## Key Features
+
+| Feature | Details |
+| --- | --- |
+| **Native rendering** | DirectX 12 with internal resolutions up to 4K, FSR or DLSS upscaling, MSAA, SMAA, anisotropic filtering, VSync, and GPU selection. |
+| **Shared ReLifted Launcher** | Open Driver ’76 from the same library as other ReLifted games. The original launcher handles disc import and advanced settings. |
+| **Customizable PC controls** | Mouse camera on foot and in vehicles, remappable keyboard controls, and Xbox, PlayStation, or generic gamepad support. Select the original PSP layout or modern trigger controls. |
+| **Save slots and languages** | Separate playthroughs and support for English, Spanish, French, German, and Italian. |
+| **Local achievements** | 18 offline achievements with in-game notifications and progress recognized from existing saves. |
+| **Disc verification** | The importer checks the ISO against the expected SHA-256 for the supported European release. |
+
+---
 
 ## Getting Started
 
-### Option 1: Windows x64 GUI Installer (Recommended for Players)
+### Windows installer
 
-1. Download **`Driver76-ReLifted-0.1.0-Setup.exe`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or build it locally with `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1`).
-2. Run setup. The game installs per user and registers its manifest with **ReLifted Launcher v0.1.2**. Setup reuses the shared launcher and checks for .NET 10 Desktop Runtime x64. If needed, it downloads the runtime from Microsoft and requests permission to install it.
-3. Open **Driver 76 ReLifted.exe** or its shortcut. Select **Set up** in the library, then **Select ISO** in the original importer. Choose your European PSP ISO (`ULES-00740`, v1.01). Once import finishes, use **Play**.
+1. Download the Windows x64 setup from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Setup registers the game with [ReLifted Launcher](https://github.com/ReLifted/Launcher). If .NET 10 Desktop Runtime x64 is missing, setup downloads it from Microsoft and asks permission to install it.
+2. Open **Driver 76 ReLifted.exe** or its shortcut. Choose **Set up** in the shared library.
+3. In the original launcher, click **Select ISO** and choose your European `ULES-00740` v1.01 ISO. After import, start the game with **Play**.
 
-### Option 2: Portable Windows x64 archive
+### Portable Windows build
 
-Extract the entire Windows ZIP from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Keep `Driver 76 ReLifted.exe`, `relifted.game.json` and `data\` together. The starter uses the shared launcher when installed and the bundled portable executable otherwise. The portable launcher requires .NET 10 Desktop Runtime x64.
+Download the Windows x64 ZIP from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) and extract it in full. Keep **Driver 76 ReLifted.exe**, `relifted.game.json`, and `data\` together. The starter uses the installed shared launcher when available or opens the bundled portable launcher, which requires .NET 10 Desktop Runtime x64.
 
-### Using the shared library
+### Build from source
 
-- Open the game shortcut to select Driver '76 in the current launcher window. Other installed ReLifted games remain available in the sidebar.
-- Adjust graphics, volume, controls and language from the game page. Use **Open original launcher** for disc import, advanced controls and profiles. Run `"Driver 76 ReLifted.exe" --classic` to open it directly.
-- The default save lives in `data\SAVEDATA`. Additional playthroughs use `data\SAVEDATA_SLOTS`. Uninstalling unregisters this game and preserves saves, imported disc data, settings and the shared launcher.
+You need Windows 10 or 11 x64, a DirectX 12 GPU, Visual Studio 2022 or newer with x64 C++ Build Tools, CMake, Ninja, Python 3.10 or newer, Git, and the supported PSP ISO.
 
-### Option 3: 1-Click Build from Source (Developers)
+Run [Build-ReLifted.bat](Build-ReLifted.bat) to install missing tools via `winget`, verify the ISO, compile the game and launcher, and start the game. For a manual build, place the ISO in `game-files/` and run the following commands.
 
-Requirements: 64-bit Windows 10/11 (DX12 GPU), Visual Studio 2022+ x64 C++ Build Tools (with CMake & Ninja), Python 3.10+, Git, and your own `ULES-00740` v1.01 `.iso`.
+```cmd
+build.cmd
+run.cmd
+```
 
-1. Download and extract **`Driver76-ReLifted-Source-0.1.0-*.zip`** from [Releases](https://github.com/ReLifted/Driver-76/releases/latest) (or clone this repository).
-2. Double-click **`Build-ReLifted.bat`** (automatically installs missing tools via `winget`, verifies your ISO read-only, builds both `PSPNative.exe` and `Driver 76 ReLifted.exe`, and launches the game).
+To start the runtime directly, run `run.cmd --direct --profile-name "Driver" --language en`. Supported language codes are `en`, `es`, `fr`, `de`, and `it`.
 
-### Manual Command-Line Build
+---
 
-1. Place your ISO inside the local `game-files/` folder (gitignored).
-2. Run the full build:
-   ```cmd
-   build.cmd
-   ```
-3. Launch the native GUI launcher:
-   ```cmd
-   run.cmd
-   ```
-   Or bypass the launcher and start the runtime directly:
-   ```cmd
-   run.cmd --direct --profile-name "Driver" --language en
-   ```
-   Supported `--language` values: `en` (default), `es`, `fr`, `de`, `it`.
+## Launcher, Controls & Overlays
+
+The shared library exposes graphics, controls, and language settings. Use **Open original launcher** for disc import, advanced controls, and save profiles, or launch it directly with `"Driver 76 ReLifted.exe" --classic`.
+
+The packaged build stores the default playthrough in `data\SAVEDATA` and extra slots in `data\SAVEDATA_SLOTS`. Uninstalling unregisters Driver ’76 and preserves saves, imported disc data, settings, and the shared launcher.
+
+### Default keyboard and mouse controls
+
+| Input | Action |
+| --- | --- |
+| `W` / `S` / `A` / `D` | Accelerate (double-tap for nitro), brake or reverse, steer or move |
+| Mouse | Look around on foot and in vehicles |
+| `Space` / `H` / `F` | Handbrake, horn, enter or exit the vehicle |
+| Left click / right click | Fire, aim or lock on |
+| Middle click or `C` | Look behind |
+| `V` | Thrill Cam / slow motion |
+| `Q` / `X` or mouse wheel | Switch target, weapon, or track |
+| `R` | Reload or open the profile menu from the title screen |
+| Arrows / `Enter` / `Backspace` / `Esc` | Navigate, confirm, go back, pause or skip |
+| `M` or `Tab` | Open the map |
+| `F1` or `F2` | Toggle contextual control hints |
+| `F3` | Toggle the FPS overlay |
+| `Alt+Tab` | Release the cursor and pause while the game is unfocused |
+
+### Default gamepad controls
+
+| Input | Action |
+| --- | --- |
+| Left stick / right stick | Steer or move, look around |
+| D-pad | Navigate, look behind, toggle Thrill Cam, switch target or weapon |
+| Xbox `A` / PlayStation Cross | Accelerate (double-tap for nitro), confirm |
+| Xbox `X` / PlayStation Square | Brake or reverse, reload, open the profile menu |
+| Xbox `B` / PlayStation Circle | Handbrake, cancel |
+| Xbox `Y` / PlayStation Triangle | Enter or exit the vehicle |
+| Left stick click or Xbox `A+B` | Horn |
+| Left bumper or trigger / right bumper or trigger | Aim or look left, fire or look right |
+| Start / Back | Pause / map |
+
+For trigger-based driving, choose the modern **Gamepad Layout** in **Controls**. Right trigger accelerates, left trigger brakes or reverses, and the bumpers retain the PSP shoulder-button actions.
+
+### Graphics and controls
+
+Use **Graphics** and **Controls** in the original launcher to change your settings. Game audio is always enabled at full volume and controlled through Windows or your audio device. Packaged builds store settings in `data/PSPNative.ini`. Source builds use `build/native/bin/PSPNative.ini`.
+
+---
+
+## Local Achievements
+
+Driver ’76 ReLifted adds 18 achievements for story progress, side jobs, collectibles, garage milestones, and more. Each playthrough stores its unlocks in `achievements.ini`. When the game loads an existing save, it checks the saved progress and unlocks any milestones it can verify.
+
+---
 
 ## Release Packaging
 
-For the portable ZIP and installer, put the original [v0.1.2 release assets](https://github.com/ReLifted/Launcher/releases/tag/v0.1.2) in the directory named by `RELIFTED_LAUNCHER_DIR`. The two files are `ReLiftedLauncher.exe` and `ReLifted-Launcher-0.1.2-win-x64-Setup.exe`. The scripts also recognize a sibling ReLifted Launcher checkout with its published artifacts. They verify SHA-256 before packaging. Source builds can still open the native importer when those assets are unavailable.
+For the portable ZIP and installer, set `RELIFTED_LAUNCHER_DIR` to the folder containing `ReLiftedLauncher.exe` and `ReLifted-Launcher-0.1.2-win-x64-Setup.exe` from the [launcher v0.1.2 release](https://github.com/ReLifted/Launcher/releases/tag/v0.1.2). The scripts also recognize a sibling ReLifted Launcher checkout with its published assets and verify the SHA-256 hashes before packaging.
 
-All packaging scripts write verified artifacts and `.sha256` checksums into `build/release/` (gitignored) and never include copyrighted game data or saves:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1 -Version 0.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_portable_package.ps1 -Version 0.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
+```
 
-- **Standalone Windows x64 GUI Installer (`Driver76-ReLifted-<version>-Setup.exe`):**
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1 -Version 0.1.0
-  ```
-- **Portable Windows x64 Archive (`Driver76-ReLifted-<version>-Windows-x64.zip`):**
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_portable_package.ps1 -Version 0.1.0
-  ```
-- **Public Source & Tools Archive (`Driver76-ReLifted-Source-<version>-<commit>.zip`, zero binaries):**
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
-  ```
+The artifacts and their SHA-256 checksums go in `build/release/`. The source archive contains the build tools and source code.
 
-## PC Controls (Customizable Keyboard, Mouse, and Gamepad)
+---
 
-All 16 keyboard/mouse actions can be customized directly from the original launcher's **Controls** tab (saved under `[Keyboard]` in `PSPNative.ini`). You can also enable the **Controls Overlay** option in the Controls tab (or press `F1` in-game) to show contextual PC key hints and live PSP-to-PC button translations in the screen corners for menus, load/save screens, driving, and on-foot play.
-
-### Keyboard & Mouse (Default Layout)
-- `W` / `S` / `A` / `D`: **Accelerate (2x: Nitro)** / **Brake & Reverse** / **Steer & Move**
-- **Mouse**: **Free 360° camera look on foot & in vehicles** (yaw + vertical pitch, automatic cursor lock on click, `Alt+Tab` to unlock; sensitivity and Y-axis inversion configurable in the launcher; note: *Driver '76* has no jump mechanic on PSP)
-- `Space`: **Handbrake** (`Circle`, separated from Horn and camera look)
-- `H`: **Horn** (dedicated horn action, independent of Handbrake)
-- `F`: **Enter / exit vehicle** (`Triangle`)
-- `Left Click`: **Fire weapon** (`R`)
-- `Right Click`: **Aim / lock-on** (`L`)
-- `Middle Click` or `C`: **Look behind**
-- `V`: **Thrill Cam / slow motion**
-- `Q` / `X` or `Mouse Wheel`: **Switch target, weapon, or track**
-- `R`: **Reload** / Load or Create Profile on the title screen (`Square`)
-- `Arrow Keys` / `Enter` / `Backspace` / `Esc`: **Navigate menus** / **Confirm** / **Back** / **Pause & skip**
-- `M` or `Tab`: **Map** (`Select`)
-
-### Gamepad — Native PSP Controls (Default, Xbox / PlayStation / Generic via SDL3 & XInput)
-- **Left Stick**: PSP Analog Nub (steer and move)
-- **Right Stick**: Smooth 360° camera look on foot & in vehicles
-- **D-Pad**: PSP D-Pad (menus, look behind, Thrill Cam, target/weapon switching)
-- **`A` / `Cross (×)`**: PSP **Cross** — Accelerate (double-tap for Nitro) / Confirm in menus
-- **`X` / `Square (□)`**: PSP **Square** — Brake & Reverse / Reload / Profile menu
-- **`B` / `Circle (○)`**: PSP **Circle** — Handbrake / Back & Cancel
-- **`Y` / `Triangle (△)`**: PSP **Triangle** — Enter / exit vehicle
-- **`L3` (Left Stick Click) or `A+B`**: **Horn**
-- **`LB` / `L1` or `LT` / `L2`**: PSP **L Trigger** — Aim & lock-on / Look left
-- **`RB` / `R1` or `RT` / `R2`**: PSP **R Trigger** — Fire weapon / Look right
-- **`Start` / `Options`** & **`Back` / `Select` / `Share`**: Pause (`Start`) & Map (`Select`)
-
-> Prefer modern trigger driving? Switch **Gamepad Layout** in the launcher's **Controls** tab (or set `ModernControlScheme=true` in `PSPNative.ini`) to map `RT`/`R2` to Accelerate and `LT`/`L2` to Brake/Reverse while keeping `LB`/`RB` as PSP `L`/`R`.
-
-## Graphics & Audio Configuration
-
-Use the **Graphics**, **Audio**, and **Controls** tabs in **`Driver 76 ReLifted.exe`** (which preserves comments and edits `data/PSPNative.ini` or `build/native/bin/PSPNative.ini` directly). Settings include output resolution, internal 3D render resolution (up to 4K / Desktop), upscaler (`Bilinear`, `Nearest`, `FSR`, `DLSS`), `MSAA`, `SMAA`, `AnisotropicFiltering`, `VSync`, frame rate cap, GPU adapter selection, master volume, mouse sensitivity, and Y-axis inversion.
-
-## Automated Tests
+## Verification
 
 ```cmd
 python -m unittest discover -s tests -v
@@ -125,4 +190,8 @@ python driver76.py smoke --test-profile
 python driver76.py smoke --test-gameplay
 ```
 
-Headless smoke tests and installer lifecycle tests run inside isolated temporary directories so your normal save files and settings are never modified.
+The smoke and installer lifecycle tests use isolated directories for saves and settings.
+
+## Credits
+
+See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for the dependencies, their licenses, and trademark information.
