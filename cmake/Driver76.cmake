@@ -573,10 +573,10 @@ void report_disc_read_stats() {]=] host "${host}")
     # native PSP 1:1 gamepad controls (with optional ModernControlScheme=true).
     set(orig_window "${CMAKE_SOURCE_DIR}/host/display_window.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${orig_window}" "${src}/controls.inl" "${src}/camera.inl" "${src}/keybindings.hpp" "${src}/monitors.hpp")
+        "${orig_window}" "${src}/controls.inl" "${src}/camera.inl" "${src}/keybindings.hpp" "${src}/gamepad_bindings.hpp" "${src}/monitors.hpp")
     file(READ "${orig_window}" window_src)
     string(REPLACE "#include \"vcs_vehicle_input.hpp\""
-        "#include \"vcs_vehicle_input.hpp\"\n#include \"${src}/keybindings.hpp\"\n#include \"${src}/monitors.hpp\""
+        "#include \"vcs_vehicle_input.hpp\"\n#include \"${src}/keybindings.hpp\"\n#include \"${src}/gamepad_bindings.hpp\"\n#include \"${src}/monitors.hpp\""
         window_src "${window_src}")
     set(cam_ns_anchor "namespace vcs {\nnamespace {")
     string(FIND "${window_src}" "${cam_ns_anchor}" cam_ns_pos)
@@ -638,7 +638,7 @@ void report_disc_read_stats() {]=] host "${host}")
         message(FATAL_ERROR "Cannot find SDL3 port_input pad reader in display_window.cpp")
     endif()
     string(REPLACE "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}};"
-        "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}, {PORT_BTN_LS, 0x0040u}};"
+        "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}, {PORT_BTN_LS, 0x0040u}, {PORT_BTN_RS, 0x0080u}};"
         window_src "${window_src}")
     string(REPLACE "${sdl_fallback_from}" "        port_input_pad(0, &p);\n        if (p.connected) {" window_src "${window_src}")
     string(REPLACE "${sdl_fallback_end}" "        shaped = true;\n        return true;\n        }\n    }" window_src "${window_src}")
@@ -680,13 +680,20 @@ void report_disc_read_stats() {]=] host "${host}")
     string(REPLACE "${drive_anchor}"
         "    input.accelerate = (kFwd > 0 && key_down(kFwd));\n    input.brake = (kBack > 0 && key_down(kBack));\n    if (input.accelerate) input.buttons |= kPspCross;\n    if (input.brake && (!key_down(VK_LSHIFT) || d76::key_bindings_contains(d76_kb, VK_LSHIFT)) && (!key_down(VK_LMENU) || d76::key_bindings_contains(d76_kb, VK_LMENU))) input.buttons |= kPspSquare;\n    const int reach = (!d76::key_bindings_contains(d76_kb, VK_LMENU) && key_down(VK_LMENU)) ? 60 : 127;"
         window_src "${window_src}")
-    set(pad_horn_anchor "            if (b & kPadDpadRight) input.buttons |= kPspRight;")
-    string(FIND "${window_src}" "${pad_horn_anchor}" ph_pos)
-    if(ph_pos EQUAL -1)
-        message(FATAL_ERROR "Cannot find gamepad D-Pad block in display_window.cpp")
+    set(pad_btns_start "            if (b & kPadA) input.buttons |= kPspCross;")
+    set(pad_btns_end "            if (b & kPadDpadRight) input.buttons |= kPspRight;")
+    string(FIND "${window_src}" "${pad_btns_start}" pb_first)
+    string(FIND "${window_src}" "${pad_btns_end}" pb_last)
+    if(pb_first EQUAL -1 OR pb_last LESS_EQUAL pb_first)
+        message(FATAL_ERROR "Cannot find gamepad button block in display_window.cpp")
     endif()
-    string(REPLACE "${pad_horn_anchor}"
-        "${pad_horn_anchor}\n            if ((b & 0x0040u) || ((b & kPadA) && (b & kPadB))) d76_horn = true;"
+    string(LENGTH "${pad_btns_end}" pb_len)
+    math(EXPR pb_end "${pb_last} + ${pb_len}")
+    string(SUBSTRING "${window_src}" 0 ${pb_first} pb_before)
+    string(SUBSTRING "${window_src}" ${pb_end} -1 pb_after)
+    set(window_src "${pb_before}            d76_apply_gamepad_bindings(input, b, pad.gamepad.left_trigger, pad.gamepad.right_trigger, driving, d76_horn, d76_veh_reload);${pb_after}")
+    string(REPLACE "const int dead_zone = shaped ? 0 : 7849;"
+        "const int dead_zone = shaped ? 0 : (d76_gamepad_config().deadzone_pct * 32767 / 100);"
         window_src "${window_src}")
     set(pad_cam_anchor "            const int camera_x = stick_to_psp(pad.gamepad.rx, false, dead_zone) - 128;\n            int camera_y = stick_to_psp(pad.gamepad.ry, false, dead_zone) - 128;")
     string(FIND "${window_src}" "${pad_cam_anchor}" pc_pos)
@@ -718,7 +725,7 @@ void report_disc_read_stats() {]=] host "${host}")
     math(EXPR tend "${tlast} + ${tlen}")
     string(SUBSTRING "${window_src}" 0 ${tfirst} tbefore)
     string(SUBSTRING "${window_src}" ${tend} -1 tafter)
-    set(window_src "${tbefore}if (controls.modern_control_scheme) {\n                if (pad.gamepad.right_trigger > 64u) { input.accelerate = true; input.buttons |= kPspCross; }\n                if (pad.gamepad.left_trigger > 64u) { input.brake = true; input.buttons |= kPspSquare; }\n            } else {\n                // Native PSP gamepad layout: L1/L2 -> PSP L, R1/R2 -> PSP R, face buttons 1:1.\n                if (pad.gamepad.left_trigger > 64u) input.buttons |= kPspLTrigger;\n                if (pad.gamepad.right_trigger > 64u) input.buttons |= kPspRTrigger;\n            }${tafter}")
+    set(window_src "${tbefore}// Trigger actions are handled by d76_apply_gamepad_bindings().${tafter}")
     set(mon_size_anchor "    const int desktop_width = std::max(1, GetSystemMetrics(SM_CXSCREEN));\n    const int desktop_height = std::max(1, GetSystemMetrics(SM_CYSCREEN));")
     set(mon_pos_anchor "    int window_x = 0;\n    int window_y = 0;\n    if (!state.configuration.fullscreen) {")
     set(mon_work_anchor "        RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};\n        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);")
@@ -754,7 +761,7 @@ void report_disc_read_stats() {]=] host "${host}")
     set(adapted_window "${CMAKE_BINARY_DIR}/driver76_display_window.cpp")
     file(CONFIGURE OUTPUT "${adapted_window}" CONTENT "${window_src}" @ONLY)
     set_source_files_properties("${adapted_window}" PROPERTIES OBJECT_DEPENDS
-        "${src}/camera.inl;${src}/keybindings.hpp")
+        "${src}/camera.inl;${src}/keybindings.hpp;${src}/gamepad_bindings.hpp")
     if(NOT orig_window IN_LIST sources)
         message(FATAL_ERROR "Cannot find display_window.cpp in PSPNative")
     endif()
@@ -858,7 +865,7 @@ void report_disc_read_stats() {]=] host "${host}")
     list(REMOVE_ITEM sources "${orig_main}")
     list(APPEND sources "${adapted_main}")
 
-    # Allow [Keyboard] section, Controls.ControlsOverlay, and Display.Monitor
+    # Allow the game's input bindings and Display.Monitor
     # in PSPNative.ini without warnings, and resolve Desktop resolutions against
     # the user's selected monitor.
     set(orig_cfg "${CMAKE_SOURCE_DIR}/host/vcs_config.cpp")
@@ -879,9 +886,9 @@ void report_disc_read_stats() {]=] host "${host}")
     string(REPLACE "#include \"vcs_config.hpp\""
         "#include \"vcs_config.hpp\"\n#include \"${src}/monitors.hpp\"\nnamespace vcs {\nnamespace { int g_d76_monitor_index = -1; }\nint d76_selected_monitor_index() noexcept {\n    if (const char *env = std::getenv(\"DRIVER76_MONITOR\"); env && *env) {\n        char *end = nullptr;\n        const long v = std::strtol(env, &end, 10);\n        if (end != env && *end == '\\0' && v >= -1 && v <= 64) return static_cast<int>(v);\n    }\n    return g_d76_monitor_index;\n}\n}"
         cfg_src "${cfg_src}")
-    string(REPLACE "${cfg_anchor}" "section == \"simulate hdr\" || section == \"keyboard\") {" cfg_src "${cfg_src}")
+    string(REPLACE "${cfg_anchor}" "section == \"simulate hdr\" || section == \"keyboard\" || section == \"gamepad\") {" cfg_src "${cfg_src}")
     string(REPLACE "${cfg_ctrl_anchor}"
-        "    if (key == \"controlsoverlay\") { bool ignored{}; (void)parse_bool(value, ignored); return; }\n${cfg_ctrl_anchor}"
+        "    if (key == \"controlsoverlay\" || key == \"gamepaddeadzone\") return;\n${cfg_ctrl_anchor}"
         cfg_src "${cfg_src}")
     string(REPLACE "${cfg_disp_anchor}"
         "    if (key == \"monitor\" || key == \"display\") {\n        char *end = nullptr;\n        const long idx = std::strtol(trim_copy(value).c_str(), &end, 10);\n        if (end != nullptr && *end == 0 && idx >= -1 && idx <= 64) g_d76_monitor_index = static_cast<int>(idx);\n        return;\n    }\n${cfg_disp_anchor}"

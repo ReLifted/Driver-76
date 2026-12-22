@@ -21,7 +21,7 @@ set_source_files_properties(launcher.rc PROPERTIES
 target_compile_definitions(Driver76Launcher PRIVATE UNICODE _UNICODE)
 target_link_options(Driver76Launcher PRIVATE /MANIFEST:NO)
 target_link_libraries(Driver76Launcher PRIVATE
-    user32 gdi32 msimg32 comctl32 comdlg32 shell32 bcrypt dxgi dwmapi
+    user32 comdlg32 shell32 bcrypt
 )
 
 add_executable(launcher_tests

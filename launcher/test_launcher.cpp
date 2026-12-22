@@ -2,6 +2,7 @@
 #include "disc_setup.hpp"
 #include "save_slots.hpp"
 #include "../src/achievements.hpp"
+#include "../src/gamepad_bindings.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -70,6 +71,7 @@ int main() {
     {
         std::ofstream out(ini);
         out << "; keep this comment\n[Display]\nFullscreen=false\nCustomKey=keep\n";
+        out << "[Controls]\nGamepadDeadzone=15\n[Gamepad]\nHorn=RS\nReload=B\nHandbrake=None\n";
     }
     d76::LauncherSettings s = d76::default_settings();
     assert(s.frame_rate == 0);
@@ -93,6 +95,7 @@ int main() {
     s.key_bindings[d76::KeyAction::Horn] = 'G';
     s.key_bindings[d76::KeyAction::EnterExit] = 'E';
     s.key_bindings[d76::KeyAction::Fire] = VK_XBUTTON1;
+    s.key_bindings[d76::KeyAction::Pause] = 0;
     assert(d76::save_pspnative_ini(ini, s));
 
     d76::LauncherSettings reloaded = d76::default_settings();
@@ -110,11 +113,26 @@ int main() {
     assert(reloaded.key_bindings[d76::KeyAction::EnterExit] == 'E');
     assert(reloaded.key_bindings[d76::KeyAction::Fire] == VK_XBUTTON1);
     assert(reloaded.key_bindings[d76::KeyAction::MoveForward] == 'W');
+    assert(reloaded.key_bindings[d76::KeyAction::Pause] == 0);
 
-    // Verify standalone runtime loader and key name round-trips.
+    // Verify standalone runtime loader and key/pad name round-trips.
     d76::KeyBindings rt_kb = d76::default_key_bindings();
     assert(d76::load_keyboard_section(ini, rt_kb));
     assert(rt_kb == reloaded.key_bindings);
+    assert(d76::ini_name_to_vk(d76::vk_to_ini_name(0)) == 0);
+    d76::GamepadBindings rt_gp = d76::default_gamepad_bindings(true);
+    int rt_dz = 24;
+    assert(d76::load_gamepad_section(ini, rt_gp, &rt_dz));
+    assert(rt_gp[d76::PadAction::Accelerate] == d76::PadButton::RT);
+    assert(rt_gp[d76::PadAction::Brake] == d76::PadButton::LT);
+    assert(rt_gp[d76::PadAction::Horn] == d76::PadButton::RS);
+    assert(rt_gp[d76::PadAction::Reload] == d76::PadButton::B);
+    assert(rt_gp[d76::PadAction::Handbrake] == d76::PadButton::None);
+    assert(rt_dz == 15);
+    assert(d76::ini_name_to_pad_button("L1") == d76::PadButton::LB);
+    assert(d76::ini_name_to_pad_button("R2") == d76::PadButton::RT);
+    assert(d76::ini_name_to_pad_button("R3") == d76::PadButton::RS);
+    assert(d76::ini_name_to_pad_button("None") == d76::PadButton::None);
     assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_SPACE)) == VK_SPACE);
     assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_LBUTTON)) == VK_LBUTTON);
     assert(d76::ini_name_to_vk(d76::vk_to_ini_name(VK_F10)) == VK_F10);

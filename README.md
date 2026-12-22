@@ -79,7 +79,7 @@ Actual performance depends on your hardware, settings, and scene.
 | Feature | Details |
 | --- | --- |
 | **Native rendering** | DirectX 12 with internal resolutions up to 4K, FSR or DLSS upscaling, MSAA, SMAA, anisotropic filtering, VSync, and GPU selection. |
-| **Shared ReLifted Launcher** | Open Driver ’76 from the same library as other ReLifted games. The original launcher handles disc import and advanced settings. |
+| **Shared ReLifted Launcher** | Open Driver ’76 from ReLifted Launcher to manage graphics, control profiles (keyboard/mouse and gamepad), save slots, and language settings. |
 | **Customizable PC controls** | Mouse camera on foot and in vehicles, remappable keyboard controls, and Xbox, PlayStation, or generic gamepad support. Select the original PSP layout or modern trigger controls. |
 | **Save slots and languages** | Separate playthroughs and support for English, Spanish, French, German, and Italian. |
 | **Local achievements** | 18 offline achievements with in-game notifications and progress recognized from existing saves. |
@@ -92,8 +92,8 @@ Actual performance depends on your hardware, settings, and scene.
 ### Windows installer
 
 1. Download the Windows x64 setup from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Setup registers the game with [ReLifted Launcher](https://github.com/ReLifted/Launcher). If .NET 10 Desktop Runtime x64 is missing, setup downloads it from Microsoft and asks permission to install it.
-2. Open **Driver 76 ReLifted.exe** or its shortcut. Choose **Set up** in the shared library.
-3. In the original launcher, click **Select ISO** and choose your European `ULES-00740` v1.01 ISO. After import, start the game with **Play**.
+2. Open **Driver 76 ReLifted.exe** or its shortcut to launch **ReLifted Launcher**.
+3. If your European `ULES-00740` v1.01 ISO has not been imported yet, select it when prompted during first-run setup, then click **Play**.
 
 ### Portable Windows build
 
@@ -116,7 +116,7 @@ To start the runtime directly, run `run.cmd --direct --profile-name "Driver" --l
 
 ## Launcher, Controls & Overlays
 
-The shared library exposes graphics, controls, and language settings. Use **Open original launcher** for disc import, advanced controls, and save profiles, or launch it directly with `"Driver 76 ReLifted.exe" --classic`.
+Open **Controls** on the Driver ’76 page in ReLifted Launcher to remap the 16 keyboard and mouse actions and 14 gamepad actions. Start with **Native PSP** or **Modern Triggers**, or save both sets of bindings in a custom profile. Choose gamepad inputs from the list or capture them with an XInput controller.
 
 The packaged build stores the default playthrough in `data\SAVEDATA` and extra slots in `data\SAVEDATA_SLOTS`. Uninstalling unregisters Driver ’76 and preserves saves, imported disc data, settings, and the shared launcher.
 
@@ -156,7 +156,7 @@ For trigger-based driving, choose the modern **Gamepad Layout** in **Controls**.
 
 ### Graphics and controls
 
-Use **Graphics** and **Controls** in the original launcher to change your settings. Game audio is always enabled at full volume and controlled through Windows or your audio device. Packaged builds store settings in `data/PSPNative.ini`. Source builds use `build/native/bin/PSPNative.ini`.
+Configure **Display**, **Rendering**, **Controls**, and **Profile** directly from **ReLifted Launcher**. Game audio is always enabled at full volume and controlled through Windows or your audio device. Packaged builds store settings in `data/PSPNative.ini`. Source builds use `build/native/bin/PSPNative.ini`.
 
 ---
 

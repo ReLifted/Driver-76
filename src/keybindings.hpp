@@ -186,6 +186,7 @@ inline constexpr VkNameEntry kVkNameTable[] = {
 };
 
 inline std::string vk_to_ini_name(int vk) {
+    if (vk <= 0) return "None";
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
         return std::string(1, static_cast<char>(vk));
     }
@@ -198,6 +199,7 @@ inline std::string vk_to_ini_name(int vk) {
 }
 
 inline std::wstring vk_to_display_name(int vk) {
+    if (vk <= 0) return L"Unbound";
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
         return std::wstring(1, static_cast<wchar_t>(vk));
     }
@@ -220,6 +222,7 @@ inline int ini_name_to_vk(std::string_view raw, int fallback = 0) {
     std::string low(raw);
     std::transform(low.begin(), low.end(), low.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (low == "none" || low == "unbound") return 0;
     if (low == "esc") return 0x1B;
     if (low == "return") return 0x0D;
     for (const auto &e : kVkNameTable) {
@@ -277,7 +280,7 @@ inline bool load_keyboard_section(const std::filesystem::path &ini_path, KeyBind
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (k == expected) {
                 const int parsed = ini_name_to_vk(v, out[action]);
-                if (parsed >= 1 && parsed <= 254) out[action] = parsed;
+                if (parsed >= 0 && parsed <= 254) out[action] = parsed;
                 break;
             }
         }

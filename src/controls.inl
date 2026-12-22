@@ -30,6 +30,84 @@ inline const d76::KeyBindings &d76_key_bindings() {
     return bindings;
 }
 
+struct D76GamepadConfig {
+    d76::GamepadBindings bindings{};
+    int deadzone_pct = 24;
+};
+
+inline const D76GamepadConfig &d76_gamepad_config() {
+    static const D76GamepadConfig gcfg = [] {
+        const auto &cfg = vcs_configuration();
+        D76GamepadConfig out{};
+        out.bindings = d76::default_gamepad_bindings(cfg.controls.modern_control_scheme);
+        out.deadzone_pct = 24;
+        if (!cfg.source_path.empty()) {
+            d76::load_gamepad_section(cfg.source_path, out.bindings, &out.deadzone_pct);
+        } else if (!cfg.executable_directory.empty()) {
+            d76::load_gamepad_section(cfg.executable_directory / "PSPNative.ini", out.bindings, &out.deadzone_pct);
+        }
+        return out;
+    }();
+    return gcfg;
+}
+
+inline void d76_apply_gamepad_bindings(HostInputState &input, std::uint16_t buttons, std::uint8_t lt, std::uint8_t rt,
+                                       bool driving, bool &horn_down, bool &veh_reload_down) {
+    const auto &gp = d76_gamepad_config().bindings;
+    const bool in_vehicle = driving || (d76_controls_overlay_context() == 2);
+    auto down = [&](d76::PadAction a) noexcept -> bool {
+        return d76::pad_button_pressed(gp[a], buttons, lt, rt);
+    };
+
+    const bool accel = down(d76::PadAction::Accelerate);
+    const bool brake = down(d76::PadAction::Brake);
+    const bool reload = down(d76::PadAction::Reload);
+
+    if (accel) {
+        input.buttons |= kPspCross;
+        if (in_vehicle) input.accelerate = true;
+    }
+    if (brake) {
+        input.buttons |= kPspSquare;
+        if (in_vehicle) input.brake = true;
+    }
+    if (down(d76::PadAction::Handbrake))  input.buttons |= kPspCircle;
+    if (down(d76::PadAction::EnterExit))  input.buttons |= kPspTriangle;
+    if (down(d76::PadAction::Fire))       input.buttons |= kPspRTrigger;
+    if (down(d76::PadAction::Aim))        input.buttons |= kPspLTrigger;
+    const bool default_horn_chord = gp[d76::PadAction::Horn] == d76::PadButton::LS &&
+        gp[d76::PadAction::Handbrake] == d76::PadButton::B &&
+        (gp[d76::PadAction::Accelerate] == d76::PadButton::A || !d76::gamepad_bindings_contains(gp, d76::PadButton::A));
+    if (down(d76::PadAction::Horn) || (default_horn_chord &&
+        d76::pad_button_pressed(d76::PadButton::A, buttons, lt, rt) &&
+        d76::pad_button_pressed(d76::PadButton::B, buttons, lt, rt))) {
+        horn_down = true;
+    }
+    if (reload) {
+        if (in_vehicle) veh_reload_down = true;
+        else            input.buttons |= kPspSquare;
+    }
+    if (down(d76::PadAction::ThrillCam))  input.buttons |= kPspUp;
+    if (down(d76::PadAction::LookBack))   input.buttons |= kPspDown;
+    if (down(d76::PadAction::PrevTarget)) input.buttons |= kPspLeft;
+    if (down(d76::PadAction::SwapWeapon)) input.buttons |= kPspRight;
+    if (down(d76::PadAction::Map))        input.buttons |= kPspSelect;
+    if (down(d76::PadAction::Pause))      input.buttons |= kPspStart;
+
+    // Preserved fallbacks when the physical button is not assigned elsewhere:
+    // - Native PSP mode keeps L2/LT = L and R2/RT = R.
+    // - Modern Triggers mode keeps A = confirm in menus / on foot and B = back.
+    auto fallback = [&](d76::PadButton btn, std::uint32_t psp_btn, bool allow = true) noexcept {
+        if (allow && !d76::gamepad_bindings_contains(gp, btn) && d76::pad_button_pressed(btn, buttons, lt, rt)) {
+            input.buttons |= psp_btn;
+        }
+    };
+    const bool modern = vcs_configuration().controls.modern_control_scheme;
+    fallback(d76::PadButton::LT, kPspLTrigger, !modern && gp[d76::PadAction::Aim] == d76::PadButton::LB);
+    fallback(d76::PadButton::RT, kPspRTrigger, !modern && gp[d76::PadAction::Fire] == d76::PadButton::RB);
+    fallback(d76::PadButton::A, kPspCross, !in_vehicle && modern && gp[d76::PadAction::Accelerate] == d76::PadButton::RT);
+}
+
 inline void d76_apply_keyboard_bindings(HostInputState &input, bool &horn_down, bool &veh_reload_down) {
     const auto &kb = d76_key_bindings();
     auto is_down = [](int vk) noexcept -> bool {

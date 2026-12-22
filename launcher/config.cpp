@@ -189,7 +189,7 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
                 const auto action = static_cast<KeyAction>(i);
                 if (lower_copy(k) == lower_copy(key_action_ini_name(action))) {
                     const int parsed = ini_name_to_vk(v, s.key_bindings[action]);
-                    if (parsed >= 1 && parsed <= 254) s.key_bindings[action] = parsed;
+                    if (parsed >= 0 && parsed <= 254) s.key_bindings[action] = parsed;
                     break;
                 }
             }

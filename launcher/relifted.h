@@ -30,9 +30,9 @@ inline bool Run(const std::wstring& exe, const std::wstring& root, const wchar_t
 
 inline bool Open(const std::wstring& root) {
     if (GetFileAttributesW((root + L"\\relifted.game.json").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    return Run(SharedLauncher(), root, L"--manifest", false) ||
-           Run(root + L"\\data\\ReLiftedLauncher.exe", root, L"--manifest", false) ||
-           Run(root + L"\\build\\launcher\\ReLiftedLauncher.exe", root, L"--manifest", false);
+    return Run(root + L"\\build\\launcher\\ReLiftedLauncher.exe", root, L"--manifest", false) ||
+           Run(SharedLauncher(), root, L"--manifest", false) ||
+           Run(root + L"\\data\\ReLiftedLauncher.exe", root, L"--manifest", false);
 }
 
 inline bool RegisterGame(const std::wstring& root) {
