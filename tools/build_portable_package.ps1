@@ -26,7 +26,8 @@ param(
     [string]$RepoRoot = '',
     [string]$OutputDir = '',
     [string]$Version = '0.1.0',
-    [switch]$StageOnly
+    [switch]$StageOnly,
+    [switch]$GameOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -153,8 +154,8 @@ if ($crtDir) {
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'profiles\ULES00740.json') -Destination (Join-Path $profDir 'ULES00740.json') -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $dataDir 'THIRD_PARTY_NOTICES.md') -Force
 
-. (Join-Path $PSScriptRoot 'launcher_package.ps1')
-Copy-ReLiftedLauncher -RepoRoot $RepoRoot -Destination $dataDir -Installer:$StageOnly
+. (Join-Path $PSScriptRoot 'launcher_release.ps1')
+if (!$GameOnly) { Copy-ReLiftedLauncher -Destination $dataDir -Installer:$StageOnly }
 foreach ($asset in 'driver76-logo.png', 'driver76.ico') {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "assets\$asset") -Destination $dataDir -Force
 }
@@ -175,7 +176,7 @@ foreach ($f in @(Get-ChildItem -LiteralPath $appRoot -Recurse -File)) {
     }
 }
 
-if ($StageOnly) {
+if ($StageOnly -or $GameOnly) {
     Write-Output "Staged portable tree at: $appRoot"
     return
 }

@@ -23,6 +23,8 @@
         "--direct",
         "--wait-for-game"
       ],
+      "originalLauncherExecutable": "Driver 76 ReLifted.exe",
+      "originalLauncherArguments": ["--direct", "--wait-for-game"],
       "requiredDataPaths": [
         "data/disc/PSP_GAME/SYSDIR/BOOT.BIN"
       ]

@@ -19,11 +19,17 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $SetupExe) {
     $found = Get-ChildItem -LiteralPath (Join-Path $repoRoot 'build\release') -Filter 'Driver76-ReLifted-*-Setup.exe' -ErrorAction SilentlyContinue |
              Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $found) { throw 'No Driver76-ReLifted-*-Setup.exe found in build\release\. Run tools\build_installer.ps1 first.' }
+    if (-not $found) { throw 'No Driver76-ReLifted-*-Setup.exe found in build\release\. Run tools\build_release.ps1 first.' }
     $SetupExe = $found.FullName
 }
 if (-not (Test-Path -LiteralPath $SetupExe)) {
     throw "Setup executable not found: $SetupExe"
+}
+
+# The common installer and the original native installer use different silent flags.
+if ((Get-Item -LiteralPath $SetupExe).VersionInfo.ProductName.Trim() -eq 'Driver 76 ReLifted') {
+    & (Join-Path $PSScriptRoot 'test-game-release.ps1') -SetupPath $SetupExe
+    return
 }
 
 $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Driver76ReLifted'

@@ -166,17 +166,19 @@ Driver ’76 ReLifted adds 18 achievements for story progress, side jobs, collec
 
 ---
 
-## Release Packaging
+## Windows packages
 
-For the portable ZIP and installer, set `RELIFTED_LAUNCHER_DIR` to the folder containing `ReLiftedLauncher.exe` and `ReLifted-Launcher-0.1.2-win-x64-Setup.exe` from the [launcher v0.1.2 release](https://github.com/ReLifted/Launcher/releases/tag/v0.1.2). The scripts also recognize a sibling ReLifted Launcher checkout with its published assets and verify the SHA-256 hashes before packaging.
+After building the game, use Inno Setup 6 (6.3 or later) and the launcher artifacts pinned in `tools/launcher-release.json`. Set `RELIFTED_LAUNCHER_DIR` to that release directory or use a sibling ReLifted Launcher checkout.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1 -Version 0.1.0
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_portable_package.ps1 -Version 0.1.0
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_public_package.ps1 -Version 0.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Version 0.2.0
 ```
 
-The artifacts and their SHA-256 checksums go in `build/release/`. The source archive contains the build tools and source code.
+`build/release/` contains `Driver76-ReLifted-0.2.0-Setup.exe`, `Driver76-ReLifted-0.2.0-Windows-x64.zip` and their SHA-256 files. Pass `-PortableOnly` to skip the installer and the Inno Setup dependency.
+
+Install for the current Windows user or extract the entire ZIP into a separate directory. Open **Driver 76 ReLifted.exe**. Keep it beside `relifted.game.json` and `data/`. Setup registers the manifest and creates a shortcut to the shared launcher. Uninstalling preserves player data. The ZIP includes a fallback under `data/` for computers without a shared installation and requires .NET 10 Desktop Runtime x64.
+
+Use `powershell -ExecutionPolicy Bypass -File tools/launcher_package.ps1` to register the development tree. Use `tools/build_public_package.ps1` for the separate source archive.
 
 ---
 
