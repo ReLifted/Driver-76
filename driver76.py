@@ -59,8 +59,59 @@ def compile_target(folder, jobs, targets, *options):
         raise RuntimeError(f"Build failed. Check {log}")
 
 
+_LVQ_RE = re.compile(
+    rb'\{ const std::uint32_t vfpu_address = ([^\r\n;]+);\r?\n'
+    rb'      float vfpu_value\[4\]\{\r?\n'
+    rb'        __builtin_bit_cast\(float, aot_mem\.aot_load32\(vfpu_address \+ 0u\)\),\r?\n'
+    rb'        __builtin_bit_cast\(float, aot_mem\.aot_load32\(vfpu_address \+ 4u\)\),\r?\n'
+    rb'        __builtin_bit_cast\(float, aot_mem\.aot_load32\(vfpu_address \+ 8u\)\),\r?\n'
+    rb'        __builtin_bit_cast\(float, aot_mem\.aot_load32\(vfpu_address \+ 12u\)\)\};\r?\n'
+    rb'      ctx\.write_vfpu_vector_ct<(\d+)u, 4u>\(vfpu_value\); \}'
+)
+_SVQ_RE = re.compile(
+    rb'\{ float vfpu_value\[4\]\{\}; ctx\.read_vfpu_vector_ct<(\d+)u, 4u>\(vfpu_value\);\r?\n'
+    rb'      const std::uint32_t vfpu_address = ([^\r\n;]+);\r?\n'
+    rb'      aot_mem\.aot_store32\(vfpu_address \+ 0u, __builtin_bit_cast\(std::uint32_t, vfpu_value\[0\]\)\);\r?\n'
+    rb'      aot_mem\.aot_store32\(vfpu_address \+ 4u, __builtin_bit_cast\(std::uint32_t, vfpu_value\[1\]\)\);\r?\n'
+    rb'      aot_mem\.aot_store32\(vfpu_address \+ 8u, __builtin_bit_cast\(std::uint32_t, vfpu_value\[2\]\)\);\r?\n'
+    rb'      aot_mem\.aot_store32\(vfpu_address \+ 12u, __builtin_bit_cast\(std::uint32_t, vfpu_value\[3\]\)\); \}'
+)
+_VTFM_RE = re.compile(
+    rb'\{ float vfpu_matrix\[16\]\{\}, vfpu_target_raw\[4\]\{\}, vfpu_target\[4\]\{\}, vfpu_result\[4\]\{\};\r?\n'
+    rb'      ctx\.read_vfpu_matrix\(vfpu_matrix, (\d+)u, (\d+)u\);\r?\n'
+    rb'      ctx\.read_vfpu_vector_ct<(\d+)u, (\d+)u>\(vfpu_target_raw\);\r?\n'
+    rb'      constexpr std::uint32_t vfpu_side = (\d+)u;\r?\n'
+    rb'      constexpr std::uint32_t vfpu_input_length = (\d+)u;\r?\n'
+    rb'      for \(std::uint32_t i = 0; i < 4u; \+\+i\) vfpu_target\[i\] = i < vfpu_input_length \? vfpu_target_raw\[i\] : 0\.0f;\r?\n'
+    rb'      if \(vfpu_side - 1u >= vfpu_input_length\) vfpu_target\[vfpu_side - 1u\] = 1\.0f;\r?\n'
+    rb'      for \(std::uint32_t row = 0; row \+ 1u < vfpu_side; \+\+row\) \{\r?\n'
+    rb'        float sum = 0\.0f;\r?\n'
+    rb'        for \(std::uint32_t column = 0; column < vfpu_side; \+\+column\) sum \+= vfpu_matrix\[row \* 4u \+ column\] \* vfpu_target\[column\];\r?\n'
+    rb'        vfpu_result\[row\] = sum;\r?\n'
+    rb'      \}\r?\n'
+    rb'      float vfpu_final_row\[4\]\{vfpu_matrix\[\(vfpu_side - 1u\) \* 4u \+ 0u\], vfpu_matrix\[\(vfpu_side - 1u\) \* 4u \+ 1u\],\r?\n'
+    rb'                              vfpu_matrix\[\(vfpu_side - 1u\) \* 4u \+ 2u\], vfpu_matrix\[\(vfpu_side - 1u\) \* 4u \+ 3u\]\};\r?\n'
+    rb'      ctx\.apply_vfpu_source_prefix_ct<4u, 0u>\(vfpu_final_row\);\r?\n'
+    rb'      ctx\.apply_vfpu_source_prefix_ct<4u, 1u>\(vfpu_target\);\r?\n'
+    rb'      for \(std::uint32_t column = 0; column < 4u; \+\+column\) vfpu_result\[vfpu_side - 1u\] \+= vfpu_final_row\[column\] \* vfpu_target\[column\];\r?\n'
+    rb'      const std::uint32_t vfpu_destination_prefix = ctx\.vfpu_ctrl\[2\];\r?\n'
+    rb'      const std::uint32_t vfpu_last_lane = vfpu_side - 1u;\r?\n'
+    rb'      ctx\.vfpu_ctrl\[2\] = \(\(vfpu_destination_prefix & \(1u << 8u\)\) << vfpu_last_lane\) \|\r?\n'
+    rb'                         \(\(vfpu_destination_prefix & 3u\) << \(vfpu_last_lane \* 2u\)\);\r?\n'
+    rb'      ctx\.write_vfpu_vector_with_destination_prefix\(vfpu_result, (\d+)u, vfpu_side\); \}'
+)
+
+
+def _rewrite_vtfm(match):
+    mat, side1, vec, inlen1, side2, inlen2, dst = match.groups()
+    if side1 != side2 or inlen1 != inlen2:
+        return match.group(0)
+    return (b"ctx.execute_vfpu_vtfm_ct<" + dst + b"u, " + mat + b"u, " + vec
+            + b"u, " + side1 + b"u, " + inlen1 + b"u>();")
+
+
 def optimize_register_access(unit):
-    """Avoid out-of-line calls under /Ob0 for register indexing, bit_cast, and FPU flags."""
+    """Avoid out-of-line calls under /Ob0 for register indexing, bit_cast, FPU flags, and VFPU ops."""
     # Each generated entry holds the same AllegrexContext& across local jumps
     # and nested calls. Alias the backing arrays, never the register values.
     anchor = b"    std::uint32_t jump_target = 0u;"
@@ -75,10 +126,26 @@ def optimize_register_access(unit):
     body = body.replace(b"std::bit_cast<std::uint32_t>(", b"__builtin_bit_cast(std::uint32_t, ")
     body = body.replace(b"std::bit_cast<float>(", b"__builtin_bit_cast(float, ")
     body = body.replace(b"ctx.fpu_condition()", b"((ctx.fcr31 & 0x800000u) != 0u)")
+    if b"vfpu_value[4]{" in body:
+        body = _LVQ_RE.sub(
+            rb"{ const std::uint32_t vfpu_address = \1;\n"
+            rb"      float vfpu_value[4]; aot_mem.aot_load128(vfpu_address, vfpu_value);\n"
+            rb"      ctx.write_vfpu_vector_ct<\2u, 4u>(vfpu_value); }",
+            body,
+        )
+    if b"vfpu_value[4]{}; ctx.read_vfpu_vector_ct<" in body:
+        body = _SVQ_RE.sub(
+            rb"{ float vfpu_value[4]; ctx.read_vfpu_vector_ct<\1u, 4u>(vfpu_value);\n"
+            rb"      const std::uint32_t vfpu_address = \2;\n"
+            rb"      aot_mem.aot_store128(vfpu_address, vfpu_value); }",
+            body,
+        )
+    if b"ctx.read_vfpu_matrix(" in body:
+        body = _VTFM_RE.sub(_rewrite_vtfm, body)
     return prefix + anchor + body
 
 
-def build(jobs):
+def build(jobs, avx2=True):
     if not all(shutil.which(x) for x in ("git", "cmake", "ninja", "cl")):
         raise RuntimeError("Run build.cmd to load Visual Studio, CMake, and Ninja.")
     get_framework()
@@ -116,6 +183,7 @@ def build(jobs):
     compile_target(BUILD / "native", jobs, ["PSPNative"], "-DPSPRECOMP_PROFILE=generic",
                    f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
                    "-DPSPRECOMP_GENERATED_OPT_LEVEL=2",
+                   f"-DPSPRECOMP_NATIVE_AVX2={'ON' if avx2 else 'OFF'}",
                    f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
     build_launcher(jobs)
     print(f"Build completed: {EXE}")
@@ -282,6 +350,8 @@ def main():
                         help="PSP system language for the European release (default: en).")
     parser.add_argument("--direct", action="store_true",
                         help="Launch PSPNative.exe directly instead of opening Driver 76 ReLifted.exe.")
+    parser.add_argument("--no-avx2", action="store_true",
+                        help="Disable /arch:AVX2 code generation for older pre-Haswell CPUs.")
     args = parser.parse_args()
     if (args.test_profile or args.test_gameplay) and args.action != "smoke":
         parser.error("--test-profile and --test-gameplay require the smoke action.")
@@ -296,7 +366,7 @@ def main():
         prepare(select_iso(args.iso))
         index_disc()
         if args.action == "build":
-            build(args.jobs)
+            build(args.jobs, avx2=not args.no_avx2)
     elif args.action == "smoke":
         smoke(args.vblanks, args.timeout, args.test_profile, args.test_gameplay,
               args.profile_name.strip(), args.language)

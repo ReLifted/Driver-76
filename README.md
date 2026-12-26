@@ -63,12 +63,20 @@ Captured in-game at **1920 × 1080** with native DirectX 12 and uncapped FPS (`F
 | **On-foot action (Manhattan night)** | **225.0 FPS** | 4.45 ms | 4.07 ms | 0.51 ms | **7.5x** |
 | **Daytime NYC & pedestrians** | **215.6 FPS** | 4.64 ms | 4.12 ms | 0.47 ms | **7.2x** |
 
-### Optimization comparison (1920 × 1080 with SMAA, diagnostics enabled)
+### Optimization comparison (1920 × 1080, diagnostics enabled)
 
-| Scenario | Before optimization | After optimization | Average frame time after |
-| --- | ---: | ---: | ---: |
-| NYC driving | 101.4 FPS | **165.4 FPS** | 6.05 ms |
-| In-engine cutscene | 116.8 FPS | **156.7 FPS** | 6.38 ms |
+| Benchmark | Before optimization | After optimization | Avg. frame time after | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| NYC driving (with SMAA, earlier baseline) | 101.4 FPS | **165.4 FPS** | 6.05 ms | +63.1% |
+| In-engine cutscene (with SMAA, earlier baseline) | 116.8 FPS | **156.7 FPS** | 6.38 ms | +34.2% |
+| 3D NYC headless (1080p, MSAA 1x, AF 16x, full diag) | 186.7 avg / 193.2 med FPS | **245.0 avg / 257.8 med FPS** | 4.08 ms (3.88 ms med) | **+31.2% / +33.4%** |
+| 3D NYC headless (1080p, MSAA 1x, AF 16x, clean realtime) | — | **268.5 avg / 273.6 med FPS** (282.1 peak) | ~3.66 ms med | — |
+
+Key performance features enabled by default:
+- **Asynchronous GE execution (`PSPRECOMP_GE_ASYNC`)**: overlaps PSP display-list execution on a dedicated worker thread with guest CPU work (`0.0 ms` median wait in 3D NYC). Set `PSPRECOMP_GE_ASYNC=0` to force synchronous execution.
+- **Direct GPU packed vertex shaders (`0x0121` / `0x00A1`)**: uploads raw 12-byte and 8-byte PSP world geometry directly to DirectX 12 with GPU world transform and 2-light directional shading (`PSNR = 56.49 dB`, 99.81% channel parity). Set `DRIVER76_PACKED_GPU=0` to fall back to CPU vertex decoding.
+- **DirectX 12 & GE fast paths**: triple buffering, dedicated opaque pixel shader (`PSMainOpaque` without `discard` for Early-Z/Hi-Z), sequential GE state-register burst loop, SSE2 4-wide bounding-box culling, fast T4/T8/RGBA8888 texture decoders, and cached view-projection/viewport transforms.
+- **AVX2 & AOT VFPU codegen**: Release builds compile with `/arch:AVX2`, 128-bit `aot_load128`/`aot_store128` (`lv.q`/`sv.q`), compile-time `execute_vfpu_vtfm_ct` (`VTFM`/`VHTFM`), and streamlined indirect-call/HLE dispatch.
 
 Actual performance depends on your hardware, settings, and scene.
 
@@ -109,6 +117,8 @@ Run [Build-ReLifted.bat](Build-ReLifted.bat) to install missing tools via `winge
 build.cmd
 run.cmd
 ```
+
+Release builds enable `/arch:AVX2` by default; pass `--no-avx2` (for example, `build.cmd --no-avx2`) on pre-Haswell CPUs without AVX2 support.
 
 To start the runtime directly, run `run.cmd --direct --profile-name "Driver" --language en`. Supported language codes are `en`, `es`, `fr`, `de`, and `it`.
 

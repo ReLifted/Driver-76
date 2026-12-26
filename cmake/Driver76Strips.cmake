@@ -337,7 +337,73 @@ function(driver76_batch_renderer code)
             _mm_add_ps(_mm_mul_ps(vp2, _mm_set1_ps(w[11])), vp3));
         const std::uint8_t *p = bbox_raw + layout.position_offset;
         const std::size_t stride = layout.stride;
-        for (std::uint32_t element = 0u; element < count; ++element, p += stride) {
+        std::uint32_t element = 0u;
+        // Phase 2: 4-wide SSE2 BBOX culling (2 iterations for an 8-corner PSP BBOX).
+        if (count >= 4u) {
+            __m128 r0 = c0, r1 = c1, r2 = c2, r3 = c3;
+            _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+            const __m128 m00 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m01 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m02 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m03 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m10 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m11 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m12 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m13 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m20 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m21 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m22 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m23 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m30 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m31 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m32 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m33 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 vzero = _mm_setzero_ps();
+            for (; element + 4u <= count; element += 4u, p += stride * 4u) {
+                const std::uint8_t *q0 = p, *q1 = p + stride, *q2 = p + stride * 2u, *q3 = p + stride * 3u;
+                __m128 vx, vy, vz;
+                if (layout.position_type == 2u) {
+                    std::int16_t a0[3], a1[3], a2[3], a3[3];
+                    std::memcpy(a0, q0, 6u); std::memcpy(a1, q1, 6u);
+                    std::memcpy(a2, q2, 6u); std::memcpy(a3, q3, 6u);
+                    vx = _mm_cvtepi32_ps(_mm_set_epi32(a3[0], a2[0], a1[0], a0[0]));
+                    vy = _mm_cvtepi32_ps(_mm_set_epi32(a3[1], a2[1], a1[1], a0[1]));
+                    vz = _mm_cvtepi32_ps(_mm_set_epi32(a3[2], a2[2], a1[2], a0[2]));
+                } else if (layout.position_type == 1u) {
+                    vx = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[0]), static_cast<std::int8_t>(q2[0]),
+                                                       static_cast<std::int8_t>(q1[0]), static_cast<std::int8_t>(q0[0])));
+                    vy = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[1]), static_cast<std::int8_t>(q2[1]),
+                                                       static_cast<std::int8_t>(q1[1]), static_cast<std::int8_t>(q0[1])));
+                    vz = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[2]), static_cast<std::int8_t>(q2[2]),
+                                                       static_cast<std::int8_t>(q1[2]), static_cast<std::int8_t>(q0[2])));
+                } else {
+                    float a0[3], a1[3], a2[3], a3[3];
+                    std::memcpy(a0, q0, 12u); std::memcpy(a1, q1, 12u);
+                    std::memcpy(a2, q2, 12u); std::memcpy(a3, q3, 12u);
+                    vx = _mm_set_ps(a3[0], a2[0], a1[0], a0[0]);
+                    vy = _mm_set_ps(a3[1], a2[1], a1[1], a0[1]);
+                    vz = _mm_set_ps(a3[2], a2[2], a1[2], a0[2]);
+                }
+                const __m128 cx = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m00, vx), _mm_mul_ps(m01, vy)), _mm_add_ps(_mm_mul_ps(m02, vz), m03));
+                const __m128 cy = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m10, vx), _mm_mul_ps(m11, vy)), _mm_add_ps(_mm_mul_ps(m12, vz), m13));
+                const __m128 cz = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m20, vx), _mm_mul_ps(m21, vy)), _mm_add_ps(_mm_mul_ps(m22, vz), m23));
+                const __m128 cw = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m30, vx), _mm_mul_ps(m31, vy)), _mm_add_ps(_mm_mul_ps(m32, vz), m33));
+                // Plane i is still "all outside" iff all 4 corners fail (dist >= 0) -> movemask(cmpge) == 0.
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cx, cw), vzero)) != 0) outside_mask &= ~1u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cx), vzero)) != 0) outside_mask &= ~2u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cy, cw), vzero)) != 0) outside_mask &= ~4u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cy), vzero)) != 0) outside_mask &= ~8u;
+                if (depth_clip_enabled) {
+                    if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cz, cw), vzero)) != 0) outside_mask &= ~16u;
+                    if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cz), vzero)) != 0) outside_mask &= ~32u;
+                }
+                if (outside_mask == 0u) {
+                    result.visible = true;
+                    return true;
+                }
+            }
+        }
+        for (; element < count; ++element, p += stride) {
             float mx = 0.0f, my = 0.0f, mz = 0.0f;
             if (layout.position_type == 2u) {
                 std::int16_t sx, sy, sz;
@@ -390,7 +456,73 @@ function(driver76_batch_renderer code)
         bbox_mvp[15] = vp[3] * tx + vp[7] * ty + vp[11] * tz + vp[15];
         const std::uint8_t *p = bbox_raw + layout.position_offset;
         const std::size_t stride = layout.stride;
-        for (std::uint32_t element = 0u; element < count; ++element, p += stride) {
+        std::uint32_t element = 0u;
+        // Phase 2: 4-wide SSE2 BBOX culling (2 iterations for an 8-corner PSP BBOX).
+        if (count >= 4u) {
+            __m128 r0 = c0, r1 = c1, r2 = c2, r3 = c3;
+            _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+            const __m128 m00 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m01 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m02 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m03 = _mm_shuffle_ps(r0, r0, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m10 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m11 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m12 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m13 = _mm_shuffle_ps(r1, r1, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m20 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m21 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m22 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m23 = _mm_shuffle_ps(r2, r2, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 m30 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(0, 0, 0, 0));
+            const __m128 m31 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(1, 1, 1, 1));
+            const __m128 m32 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 m33 = _mm_shuffle_ps(r3, r3, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128 vzero = _mm_setzero_ps();
+            for (; element + 4u <= count; element += 4u, p += stride * 4u) {
+                const std::uint8_t *q0 = p, *q1 = p + stride, *q2 = p + stride * 2u, *q3 = p + stride * 3u;
+                __m128 vx, vy, vz;
+                if (layout.position_type == 2u) {
+                    std::int16_t a0[3], a1[3], a2[3], a3[3];
+                    std::memcpy(a0, q0, 6u); std::memcpy(a1, q1, 6u);
+                    std::memcpy(a2, q2, 6u); std::memcpy(a3, q3, 6u);
+                    vx = _mm_cvtepi32_ps(_mm_set_epi32(a3[0], a2[0], a1[0], a0[0]));
+                    vy = _mm_cvtepi32_ps(_mm_set_epi32(a3[1], a2[1], a1[1], a0[1]));
+                    vz = _mm_cvtepi32_ps(_mm_set_epi32(a3[2], a2[2], a1[2], a0[2]));
+                } else if (layout.position_type == 1u) {
+                    vx = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[0]), static_cast<std::int8_t>(q2[0]),
+                                                       static_cast<std::int8_t>(q1[0]), static_cast<std::int8_t>(q0[0])));
+                    vy = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[1]), static_cast<std::int8_t>(q2[1]),
+                                                       static_cast<std::int8_t>(q1[1]), static_cast<std::int8_t>(q0[1])));
+                    vz = _mm_cvtepi32_ps(_mm_set_epi32(static_cast<std::int8_t>(q3[2]), static_cast<std::int8_t>(q2[2]),
+                                                       static_cast<std::int8_t>(q1[2]), static_cast<std::int8_t>(q0[2])));
+                } else {
+                    float a0[3], a1[3], a2[3], a3[3];
+                    std::memcpy(a0, q0, 12u); std::memcpy(a1, q1, 12u);
+                    std::memcpy(a2, q2, 12u); std::memcpy(a3, q3, 12u);
+                    vx = _mm_set_ps(a3[0], a2[0], a1[0], a0[0]);
+                    vy = _mm_set_ps(a3[1], a2[1], a1[1], a0[1]);
+                    vz = _mm_set_ps(a3[2], a2[2], a1[2], a0[2]);
+                }
+                const __m128 cx = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m00, vx), _mm_mul_ps(m01, vy)), _mm_add_ps(_mm_mul_ps(m02, vz), m03));
+                const __m128 cy = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m10, vx), _mm_mul_ps(m11, vy)), _mm_add_ps(_mm_mul_ps(m12, vz), m13));
+                const __m128 cz = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m20, vx), _mm_mul_ps(m21, vy)), _mm_add_ps(_mm_mul_ps(m22, vz), m23));
+                const __m128 cw = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m30, vx), _mm_mul_ps(m31, vy)), _mm_add_ps(_mm_mul_ps(m32, vz), m33));
+                // Plane i is still "all outside" iff all 4 corners fail (dist >= 0) -> movemask(cmpge) == 0.
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cx, cw), vzero)) != 0) outside_mask &= ~1u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cx), vzero)) != 0) outside_mask &= ~2u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cy, cw), vzero)) != 0) outside_mask &= ~4u;
+                if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cy), vzero)) != 0) outside_mask &= ~8u;
+                if (depth_clip_enabled) {
+                    if (_mm_movemask_ps(_mm_cmpge_ps(_mm_add_ps(cz, cw), vzero)) != 0) outside_mask &= ~16u;
+                    if (_mm_movemask_ps(_mm_cmpge_ps(_mm_sub_ps(cw, cz), vzero)) != 0) outside_mask &= ~32u;
+                }
+                if (outside_mask == 0u) {
+                    result.visible = true;
+                    return true;
+                }
+            }
+        }
+        for (; element < count; ++element, p += stride) {
             float mx = 0.0f, my = 0.0f, mz = 0.0f;
             if (layout.position_type == 2u) {
                 std::int16_t sx, sy, sz;
@@ -476,5 +608,515 @@ function(driver76_batch_renderer code)
     driver76_replace(${code}
         "return static_cast<std::uint8_t>(std::clamp(std::lround(value * 255.0f), 0l, 255l));"
         "return round_clamp_to_byte(value * 255.0f);")
+
+    # Phase 1 GE optimizations:
+    # 1. Cache projection*view and viewport/fog/UV constants in build_gpu_hardware_transform()
+    #    (eliminates ~1,500 redundant 4x4 matrix multiplies & ~10,000 decode_float24() per frame).
+    set(bht_anchor [=[GeGpuHardwareTransform build_gpu_hardware_transform(
+    const std::array<std::uint32_t, 256> &commands,
+    const GeTransformState &transform,
+    // Hybrid path for lit geometry: the CPU has already applied the world
+    // matrix (lighting needs world-space position and normal, and porting the
+    // whole PSP T&L into the vertex shader is a much larger and riskier change).
+    // The vertices then arrive in world space, so the matrix the shader applies
+    // must skip the world stage. Everything downstream -- view, projection,
+    // viewport, clipping -- still runs on the GPU, which is where the 90.5% of
+    // vertices rejected by the lighting gate were losing it.
+    bool vertices_already_in_world_space = false,
+    bool texture_coordinates_already_generated = false) noexcept {
+    GeGpuHardwareTransform hw{};
+    const auto world = vertices_already_in_world_space
+        ? std::array<float, 16>{1.0f, 0.0f, 0.0f, 0.0f,
+                                0.0f, 1.0f, 0.0f, 0.0f,
+                                0.0f, 0.0f, 1.0f, 0.0f,
+                                0.0f, 0.0f, 0.0f, 1.0f}
+        : affine_4x3_to_mat4(transform.world);
+    const auto view = affine_4x3_to_mat4(transform.view);
+    const auto model_to_view = multiply_mat4(view, world);
+    // No widescreen correction on this matrix: transform.projection was already
+    // built by the guest with the configured aspect instead of 16/9, so the
+    // frustum arrives widened. See the comment in decode_vertex().
+    hw.model_to_clip = multiply_mat4(transform.projection, model_to_view);
+    hw.model_to_view_z = {model_to_view[2], model_to_view[6],
+                          model_to_view[10], model_to_view[14]};
+    hw.viewport_scale_x = decode_float24(data24(commands[0x42u]));
+    hw.viewport_scale_y = decode_float24(data24(commands[0x43u]));
+    hw.viewport_scale_z = decode_float24(data24(commands[0x44u]));
+    hw.viewport_center_x = decode_float24(data24(commands[0x45u]));
+    hw.viewport_center_y = decode_float24(data24(commands[0x46u]));
+    hw.viewport_center_z = decode_float24(data24(commands[0x47u]));
+    hw.viewport_offset_x = static_cast<float>(data24(commands[0x4Cu]) & 0xFFFFu) / 16.0f;
+    hw.viewport_offset_y = static_cast<float>(data24(commands[0x4Du]) & 0xFFFFu) / 16.0f;]=])
+    driver76_replace(${code} "${bht_anchor}" [=[GeGpuHardwareTransform build_gpu_hardware_transform(
+    const std::array<std::uint32_t, 256> &commands,
+    const GeTransformState &transform,
+    bool vertices_already_in_world_space = false,
+    bool texture_coordinates_already_generated = false) noexcept {
+    GeGpuHardwareTransform hw{};
+    struct CachedCameraTransform {
+        bool valid{};
+        std::array<float, 12> view{};
+        std::array<float, 16> projection{};
+        std::array<float, 16> view_mat4{};
+        std::array<float, 16> view_proj{};
+        std::array<float, 4> view_z{};
+        std::uint32_t vp_regs[8]{};
+        float vp_scale_x{}, vp_scale_y{}, vp_scale_z{};
+        float vp_center_x{}, vp_center_y{}, vp_center_z{};
+        float vp_offset_x{}, vp_offset_y{};
+    };
+    static thread_local CachedCameraTransform cam_cache{};
+    if (!cam_cache.valid ||
+        std::memcmp(cam_cache.view.data(), transform.view.data(), sizeof(cam_cache.view)) != 0 ||
+        std::memcmp(cam_cache.projection.data(), transform.projection.data(), sizeof(cam_cache.projection)) != 0) {
+        cam_cache.view = transform.view;
+        cam_cache.projection = transform.projection;
+        cam_cache.view_mat4 = affine_4x3_to_mat4(transform.view);
+        cam_cache.view_proj = multiply_mat4(transform.projection, cam_cache.view_mat4);
+        cam_cache.view_z = {cam_cache.view_mat4[2], cam_cache.view_mat4[6],
+                            cam_cache.view_mat4[10], cam_cache.view_mat4[14]};
+        cam_cache.vp_regs[0] = ~commands[0x42u];
+        cam_cache.valid = true;
+    }
+    if (vertices_already_in_world_space) {
+        hw.model_to_clip = cam_cache.view_proj;
+        hw.model_to_view_z = cam_cache.view_z;
+    } else {
+        const auto world = affine_4x3_to_mat4(transform.world);
+        hw.model_to_clip = multiply_mat4(cam_cache.view_proj, world);
+        const float vz0 = cam_cache.view_z[0], vz1 = cam_cache.view_z[1],
+                    vz2 = cam_cache.view_z[2], vz3 = cam_cache.view_z[3];
+        hw.model_to_view_z = {
+            vz0 * world[0]  + vz1 * world[1]  + vz2 * world[2],
+            vz0 * world[4]  + vz1 * world[5]  + vz2 * world[6],
+            vz0 * world[8]  + vz1 * world[9]  + vz2 * world[10],
+            vz0 * world[12] + vz1 * world[13] + vz2 * world[14] + vz3};
+    }
+    if (cam_cache.vp_regs[0] != commands[0x42u] || cam_cache.vp_regs[1] != commands[0x43u] ||
+        cam_cache.vp_regs[2] != commands[0x44u] || cam_cache.vp_regs[3] != commands[0x45u] ||
+        cam_cache.vp_regs[4] != commands[0x46u] || cam_cache.vp_regs[5] != commands[0x47u] ||
+        cam_cache.vp_regs[6] != commands[0x4Cu] || cam_cache.vp_regs[7] != commands[0x4Du]) {
+        cam_cache.vp_regs[0] = commands[0x42u]; cam_cache.vp_regs[1] = commands[0x43u];
+        cam_cache.vp_regs[2] = commands[0x44u]; cam_cache.vp_regs[3] = commands[0x45u];
+        cam_cache.vp_regs[4] = commands[0x46u]; cam_cache.vp_regs[5] = commands[0x47u];
+        cam_cache.vp_regs[6] = commands[0x4Cu]; cam_cache.vp_regs[7] = commands[0x4Du];
+        cam_cache.vp_scale_x = decode_float24(data24(commands[0x42u]));
+        cam_cache.vp_scale_y = decode_float24(data24(commands[0x43u]));
+        cam_cache.vp_scale_z = decode_float24(data24(commands[0x44u]));
+        cam_cache.vp_center_x = decode_float24(data24(commands[0x45u]));
+        cam_cache.vp_center_y = decode_float24(data24(commands[0x46u]));
+        cam_cache.vp_center_z = decode_float24(data24(commands[0x47u]));
+        cam_cache.vp_offset_x = static_cast<float>(data24(commands[0x4Cu]) & 0xFFFFu) / 16.0f;
+        cam_cache.vp_offset_y = static_cast<float>(data24(commands[0x4Du]) & 0xFFFFu) / 16.0f;
+    }
+    hw.viewport_scale_x = cam_cache.vp_scale_x;
+    hw.viewport_scale_y = cam_cache.vp_scale_y;
+    hw.viewport_scale_z = cam_cache.vp_scale_z;
+    hw.viewport_center_x = cam_cache.vp_center_x;
+    hw.viewport_center_y = cam_cache.vp_center_y;
+    hw.viewport_center_z = cam_cache.vp_center_z;
+    hw.viewport_offset_x = cam_cache.vp_offset_x;
+    hw.viewport_offset_y = cam_cache.vp_offset_y;]=])
+
+    # 2. Fast T8 (format 5) & RGBA8888 (format 3) texture decoders + hoist swizzle row math in T4.
+    set(t4_anchor [=[    std::array<Color, 16> t4_palette{};
+    std::array<std::uint32_t, 16> t4_palette_rgba{};
+    const bool fast_t4 = texture.format == 4u && texture.pixels != nullptr;
+    if (fast_t4) {
+        for (std::uint32_t i = 0; i < t4_palette.size(); ++i) {
+            t4_palette[i] = read_clut_fast(memory, texture, i);
+            const Color c = t4_palette[i];
+            std::uint32_t packed = static_cast<std::uint32_t>(c.r) |
+                (static_cast<std::uint32_t>(c.g) << 8u) |
+                (static_cast<std::uint32_t>(c.b) << 16u) |
+                (static_cast<std::uint32_t>(c.a) << 24u);
+            if constexpr (std::endian::native == std::endian::big)
+                packed = ((packed & 0x000000FFu) << 24u) | ((packed & 0x0000FF00u) << 8u) |
+                         ((packed & 0x00FF0000u) >> 8u) | ((packed & 0xFF000000u) >> 24u);
+            t4_palette_rgba[i] = packed;
+        }
+    }
+
+    auto decode_rows = [&](std::uint32_t first_row, std::uint32_t last_row) {
+        if (fast_t4) {
+            const std::uint32_t row_bytes = (texture.buffer_width + 1u) >> 1u;
+            const std::uint32_t blocks_per_row = (row_bytes + 15u) >> 4u;
+            for (std::uint32_t y = first_row; y <= last_row; ++y) {
+                std::byte *dst = rgba8.data() +
+                    static_cast<std::size_t>(y) * texture.width * 4u;
+                const auto source_offset = [&](std::uint32_t byte_x) noexcept {
+                    if (!texture.swizzled)
+                        return static_cast<std::size_t>(y) * row_bytes + byte_x;
+                    return static_cast<std::size_t>(
+                        (((y >> 3u) * blocks_per_row + (byte_x >> 4u)) << 7u) +
+                        ((y & 7u) << 4u) + (byte_x & 15u));
+                };
+                for (std::uint32_t x = 0u; x < texture.width; x += 2u) {
+                    const std::uint8_t packed = texture.pixels[source_offset(x >> 1u)];
+                    const std::uint32_t lo = t4_palette_rgba[packed & 0x0Fu];
+                    std::memcpy(dst, &lo, sizeof(lo));
+                    dst += 4;
+                    if (x + 1u < texture.width) {
+                        const std::uint32_t hi = t4_palette_rgba[packed >> 4u];
+                        std::memcpy(dst, &hi, sizeof(hi));
+                        dst += 4;
+                    }
+                }
+            }
+            return;
+        }]=])
+    driver76_replace(${code} "${t4_anchor}" [=[    std::array<std::uint32_t, 16> t4_palette_rgba{};
+    std::array<std::uint32_t, 256> t8_palette_rgba{};
+    const bool fast_t4 = texture.format == 4u && texture.pixels != nullptr;
+    const bool fast_t8 = texture.format == 5u && texture.pixels != nullptr;
+    const bool fast_rgba32 = texture.format == 3u && texture.pixels != nullptr;
+    const auto pack_le_rgba = [](const Color &c) noexcept -> std::uint32_t {
+        std::uint32_t packed = static_cast<std::uint32_t>(c.r) |
+            (static_cast<std::uint32_t>(c.g) << 8u) |
+            (static_cast<std::uint32_t>(c.b) << 16u) |
+            (static_cast<std::uint32_t>(c.a) << 24u);
+        if constexpr (std::endian::native == std::endian::big)
+            packed = ((packed & 0x000000FFu) << 24u) | ((packed & 0x0000FF00u) << 8u) |
+                     ((packed & 0x00FF0000u) >> 8u) | ((packed & 0xFF000000u) >> 24u);
+        return packed;
+    };
+    if (fast_t4) {
+        for (std::uint32_t i = 0u; i < 16u; ++i)
+            t4_palette_rgba[i] = pack_le_rgba(read_clut_fast(memory, texture, i));
+    } else if (fast_t8) {
+        for (std::uint32_t i = 0u; i < 256u; ++i)
+            t8_palette_rgba[i] = pack_le_rgba(read_clut_fast(memory, texture, i));
+    }
+
+    auto decode_rows = [&](std::uint32_t first_row, std::uint32_t last_row) {
+        if (fast_t4) {
+            const std::uint32_t row_bytes = (texture.buffer_width + 1u) >> 1u;
+            const std::uint32_t blocks_per_row = (row_bytes + 15u) >> 4u;
+            const std::uint32_t w_bytes = texture.width >> 1u;
+            const bool odd_w = (texture.width & 1u) != 0u;
+            for (std::uint32_t y = first_row; y <= last_row; ++y) {
+                std::byte *dst = rgba8.data() + static_cast<std::size_t>(y) * texture.width * 4u;
+                if (!texture.swizzled) {
+                    const std::uint8_t *src = texture.pixels + static_cast<std::size_t>(y) * row_bytes;
+                    for (std::uint32_t bx = 0u; bx < w_bytes; ++bx) {
+                        const std::uint8_t packed = src[bx];
+                        const std::uint32_t lo = t4_palette_rgba[packed & 0x0Fu];
+                        const std::uint32_t hi = t4_palette_rgba[packed >> 4u];
+                        std::memcpy(dst, &lo, 4u);
+                        std::memcpy(dst + 4, &hi, 4u);
+                        dst += 8;
+                    }
+                    if (odd_w) {
+                        const std::uint32_t lo = t4_palette_rgba[src[w_bytes] & 0x0Fu];
+                        std::memcpy(dst, &lo, 4u);
+                    }
+                } else {
+                    const std::size_t row_block_base = (static_cast<std::size_t>(y >> 3u) * blocks_per_row) << 7u;
+                    const std::size_t in_block_y = static_cast<std::size_t>(y & 7u) << 4u;
+                    std::uint32_t bx = 0u;
+                    while (bx < w_bytes) {
+                        const std::uint32_t chunk = std::min<std::uint32_t>(16u - (bx & 15u), w_bytes - bx);
+                        const std::uint8_t *src = texture.pixels + row_block_base +
+                            (static_cast<std::size_t>(bx >> 4u) << 7u) + in_block_y + (bx & 15u);
+                        for (std::uint32_t k = 0u; k < chunk; ++k) {
+                            const std::uint8_t packed = src[k];
+                            const std::uint32_t lo = t4_palette_rgba[packed & 0x0Fu];
+                            const std::uint32_t hi = t4_palette_rgba[packed >> 4u];
+                            std::memcpy(dst, &lo, 4u);
+                            std::memcpy(dst + 4, &hi, 4u);
+                            dst += 8;
+                        }
+                        bx += chunk;
+                    }
+                    if (odd_w) {
+                        const std::size_t off = row_block_base + (static_cast<std::size_t>(w_bytes >> 4u) << 7u) +
+                            in_block_y + (w_bytes & 15u);
+                        const std::uint32_t lo = t4_palette_rgba[texture.pixels[off] & 0x0Fu];
+                        std::memcpy(dst, &lo, 4u);
+                    }
+                }
+            }
+            return;
+        }
+        if (fast_t8) {
+            const std::uint32_t row_bytes = texture.buffer_width;
+            const std::uint32_t blocks_per_row = (row_bytes + 15u) >> 4u;
+            for (std::uint32_t y = first_row; y <= last_row; ++y) {
+                std::byte *dst = rgba8.data() + static_cast<std::size_t>(y) * texture.width * 4u;
+                if (!texture.swizzled) {
+                    const std::uint8_t *src = texture.pixels + static_cast<std::size_t>(y) * row_bytes;
+                    for (std::uint32_t x = 0u; x < texture.width; ++x) {
+                        const std::uint32_t px = t8_palette_rgba[src[x]];
+                        std::memcpy(dst, &px, 4u);
+                        dst += 4;
+                    }
+                } else {
+                    const std::size_t row_block_base = (static_cast<std::size_t>(y >> 3u) * blocks_per_row) << 7u;
+                    const std::size_t in_block_y = static_cast<std::size_t>(y & 7u) << 4u;
+                    std::uint32_t x = 0u;
+                    while (x < texture.width) {
+                        const std::uint32_t chunk = std::min<std::uint32_t>(16u - (x & 15u), texture.width - x);
+                        const std::uint8_t *src = texture.pixels + row_block_base +
+                            (static_cast<std::size_t>(x >> 4u) << 7u) + in_block_y + (x & 15u);
+                        for (std::uint32_t k = 0u; k < chunk; ++k) {
+                            const std::uint32_t px = t8_palette_rgba[src[k]];
+                            std::memcpy(dst, &px, 4u);
+                            dst += 4;
+                        }
+                        x += chunk;
+                    }
+                }
+            }
+            return;
+        }
+        if (fast_rgba32) {
+            const std::uint32_t row_bytes = texture.buffer_width * 4u;
+            const std::uint32_t blocks_per_row = (row_bytes + 15u) >> 4u;
+            const std::uint32_t copy_bytes = texture.width * 4u;
+            for (std::uint32_t y = first_row; y <= last_row; ++y) {
+                std::byte *dst = rgba8.data() + static_cast<std::size_t>(y) * copy_bytes;
+                if (!texture.swizzled) {
+                    std::memcpy(dst, texture.pixels + static_cast<std::size_t>(y) * row_bytes, copy_bytes);
+                } else {
+                    const std::size_t row_block_base = (static_cast<std::size_t>(y >> 3u) * blocks_per_row) << 7u;
+                    const std::size_t in_block_y = static_cast<std::size_t>(y & 7u) << 4u;
+                    std::uint32_t bx = 0u;
+                    while (bx < copy_bytes) {
+                        const std::uint32_t chunk = std::min<std::uint32_t>(16u - (bx & 15u), copy_bytes - bx);
+                        const std::uint8_t *src = texture.pixels + row_block_base +
+                            (static_cast<std::size_t>(bx >> 4u) << 7u) + in_block_y + (bx & 15u);
+                        std::memcpy(dst + bx, src, chunk);
+                        bx += chunk;
+                    }
+                }
+            }
+            return;
+        }]=])
+
+    # 3. Decode only active mip levels (1 when mipmapping is disabled) instead of all 8 every draw state change.
+    set(mip8_anchor "            gpu_draw.texture_selected_level=selected_texture_level(commands);\n            for(std::uint32_t level=0;level<8;++level){gpu_draw.texture_level_addresses[level]=texture_address(commands,level);gpu_draw.texture_level_buffer_widths[level]=std::max<std::uint32_t>(1u,data24(commands[0xA8u+level])&0x7FFu);const auto sz=data24(commands[0xB8u+level]);gpu_draw.texture_level_widths[level]=1u<<(sz&0xFu);gpu_draw.texture_level_heights[level]=1u<<((sz>>8u)&0xFu);}\n            gpu_draw.texture_address=gpu_draw.texture_level_addresses[0];gpu_draw.texture_buffer_width=gpu_draw.texture_level_buffer_widths[0];gpu_draw.texture_width=gpu_draw.texture_level_widths[0];gpu_draw.texture_height=gpu_draw.texture_level_heights[0];")
+    driver76_replace(${code} "${mip8_anchor}" [=[            gpu_draw.texture_selected_level = selected_texture_level(commands);
+            const std::uint32_t d76_tex_mode_pre = data24(commands[0xC2u]);
+            const std::uint32_t d76_tex_filt_pre = data24(commands[0xC6u]);
+            const std::uint32_t d76_mip_count = (d76_tex_filt_pre & 4u) != 0u
+                ? std::min<std::uint32_t>(8u, ((d76_tex_mode_pre >> 16u) & 7u) + 1u) : 1u;
+            for (std::uint32_t level = 0u; level < d76_mip_count; ++level) {
+                gpu_draw.texture_level_addresses[level] = texture_address(commands, level);
+                gpu_draw.texture_level_buffer_widths[level] = std::max<std::uint32_t>(1u, data24(commands[0xA8u + level]) & 0x7FFu);
+                const auto sz = data24(commands[0xB8u + level]);
+                gpu_draw.texture_level_widths[level] = 1u << (sz & 0xFu);
+                gpu_draw.texture_level_heights[level] = 1u << ((sz >> 8u) & 0xFu);
+            }
+            gpu_draw.texture_address = gpu_draw.texture_level_addresses[0];
+            gpu_draw.texture_buffer_width = gpu_draw.texture_level_buffer_widths[0];
+            gpu_draw.texture_width = gpu_draw.texture_level_widths[0];
+            gpu_draw.texture_height = gpu_draw.texture_level_heights[0];]=])
+
+    # 4. Skip GTA VCS Project2DFX per-draw camera observation (unused in Driver '76).
+    driver76_replace(${code}
+        "        if (!gpu_draw.through && !gpu_draw.clear_mode &&\n            primitive >= 3u && primitive <= 5u &&\n            !project2dfx_observe_camera_hot(gpu_draw, count, camera_state_revision)) {"
+        "        if (false && !gpu_draw.through && !gpu_draw.clear_mode &&\n            primitive >= 3u && primitive <= 5u &&\n            !project2dfx_observe_camera_hot(gpu_draw, count, camera_state_revision)) {")
+
+    # Phase 2: Direct GPU packed vertex submission for Driver '76's dominant 0x0121 (73.6%)
+    # and 0x00A1 (11.9%) formats (85.5% of all NYC vertices!). Uploads raw 12B / 8B guest
+    # bytes via single memcpy and computes world transform + directional lighting in the VS.
+    set(d76_packed_anchor "        // Fallback for lit/skinned/morphed/sparse/debug draws and for any backend")
+    driver76_replace(${code} "${d76_packed_anchor}" [=[        // Phase 2: Direct GPU packed vertex path for Driver '76's dominant 0x0121 (12B)
+        // and 0x00A1 (8B) formats (unlit or 1 directional light with uniform-scaled orthogonal
+        // world matrix). Overridable via DRIVER76_PACKED_GPU=0 for A/B verification.
+        static const bool d76_packed_gpu_enabled = []() {
+            const char *v = std::getenv("DRIVER76_PACKED_GPU");
+            return v == nullptr || (*v != '\0' && std::strcmp(v, "0") != 0);
+        }();
+        const std::uint32_t d76_packed_mode =
+            (layout.type == 0x000121u && layout.stride == 12u) ? 1u
+            : ((layout.type == 0x0000A1u && layout.stride == 8u) ? 2u : 0u);
+        if (d76_packed_gpu_enabled && d76_packed_mode != 0u &&
+            contiguous_raw != nullptr && !flat_shading && uv_generation == 0u &&
+            layout.morph_count == 1u && layout.weight_type == 0u &&
+            !gpu_force_white_vertex_colors_enabled() && !gpu_geometry_debug_colors_enabled() &&
+            (!effective_draw.texture_enabled || sampled_texture_ready)) {
+            bool d76_gpu_ok = !cpu_lighting_effective;
+            std::array<float, 4> d76_mul{0.0f, 0.0f, 0.0f, 0.0f};
+            std::array<float, 4> d76_add{};
+            if (!cpu_lighting_effective) {
+                const Color mat = material_ambient_color(commands);
+                d76_add = {static_cast<float>(mat.r) * (1.0f / 255.0f),
+                           static_cast<float>(mat.g) * (1.0f / 255.0f),
+                           static_cast<float>(mat.b) * (1.0f / 255.0f),
+                           static_cast<float>(mat.a) * (1.0f / 255.0f)};
+            } else if (prepared_lighting.enabled && prepared_lighting.material_update == 0u) {
+                // Support up to 2 directional lights (no specular) + uniform-scaled orthogonal world 3x3.
+                const PreparedLight *dir_lights[2]{nullptr, nullptr};
+                std::uint32_t dir_count = 0u;
+                bool light_ok = true;
+                FloatColor base = prepared_lighting.emissive;
+                const FloatColor base_amb = multiply(prepared_lighting.material_ambient, prepared_lighting.global_ambient);
+                add_rgb(base, base_amb);
+                const float base_a = static_cast<float>(round_clamp_to_byte(base_amb.a * 255.0f)) * (1.0f / 255.0f);
+                for (const PreparedLight &light : prepared_lighting.lights) {
+                    if (!light.enabled) continue;
+                    if (light.type != 0u || light.computation > 1u) { light_ok = false; break; }
+                    if (light.computation == 1u) {
+                        const FloatColor sp = multiply(light.specular, prepared_lighting.material_specular, 1.0f);
+                        if (sp.r != 0.0f || sp.g != 0.0f || sp.b != 0.0f) { light_ok = false; break; }
+                    }
+                    if (dir_count >= 2u) { light_ok = false; break; }
+                    dir_lights[dir_count++] = &light;
+                    add_rgb(base, multiply(light.ambient, prepared_lighting.material_ambient, 1.0f));
+                }
+                if (light_ok) {
+                    const float nsign = (commands[0x51u] & 1u) != 0u ? -1.0f : 1.0f;
+                    const float *w = transform.world.data();
+                    const float c0x = w[0] * nsign, c0y = w[1] * nsign, c0z = w[2] * nsign;
+                    const float c1x = w[3] * nsign, c1y = w[4] * nsign, c1z = w[5] * nsign;
+                    const float c2x = w[6] * nsign, c2y = w[7] * nsign, c2z = w[8] * nsign;
+                    const float l0 = c0x * c0x + c0y * c0y + c0z * c0z;
+                    const float l1 = c1x * c1x + c1y * c1y + c1z * c1z;
+                    const float l2 = c2x * c2x + c2y * c2y + c2z * c2z;
+                    const float tol = l0 * 1.0e-3f;
+                    const float d01 = c0x * c1x + c0y * c1y + c0z * c1z;
+                    const float d02 = c0x * c2x + c0y * c2y + c0z * c2z;
+                    const float d12 = c1x * c2x + c1y * c2y + c1z * c2z;
+                    if (l0 > 1.0e-12f &&
+                        std::fabs(l0 - l1) <= tol && std::fabs(l0 - l2) <= tol &&
+                        std::fabs(d01) <= tol && std::fabs(d02) <= tol && std::fabs(d12) <= tol) {
+                        const float inv_s = 1.0f / std::sqrt(l0);
+                        float l0x = 0.0f, l0y = 0.0f, l0z = 0.0f;
+                        float l1x = 0.0f, l1y = 0.0f, l1z = 0.0f;
+                        FloatColor diff0{}, diff1{};
+                        if (dir_count >= 1u) {
+                            const float lx = dir_lights[0]->vector.x, ly = dir_lights[0]->vector.y, lz = dir_lights[0]->vector.z;
+                            l0x = (c0x * lx + c0y * ly + c0z * lz) * inv_s;
+                            l0y = (c1x * lx + c1y * ly + c1z * lz) * inv_s;
+                            l0z = (c2x * lx + c2y * ly + c2z * lz) * inv_s;
+                            diff0 = multiply(dir_lights[0]->diffuse, prepared_lighting.material_diffuse, 1.0f);
+                        }
+                        if (dir_count >= 2u) {
+                            const float lx = dir_lights[1]->vector.x, ly = dir_lights[1]->vector.y, lz = dir_lights[1]->vector.z;
+                            l1x = (c0x * lx + c0y * ly + c0z * lz) * inv_s;
+                            l1y = (c1x * lx + c1y * ly + c1z * lz) * inv_s;
+                            l1z = (c2x * lx + c2y * ly + c2z * lz) * inv_s;
+                            diff1 = multiply(dir_lights[1]->diffuse, prepared_lighting.material_diffuse, 1.0f);
+                        }
+                        const auto f32_to_f16 = [](float v) noexcept -> std::uint16_t {
+                            const std::uint32_t bits = std::bit_cast<std::uint32_t>(v);
+                            const std::uint16_t sign = static_cast<std::uint16_t>((bits >> 16u) & 0x8000u);
+                            const std::uint32_t abs_bits = bits & 0x7FFFFFFFu;
+                            if (abs_bits < 0x38800000u) return sign;
+                            if (abs_bits >= 0x477FE000u) return static_cast<std::uint16_t>(sign | 0x7BFFu);
+                            const std::uint32_t exp = ((abs_bits >> 23u) - 112u) << 10u;
+                            const std::uint32_t mant = (abs_bits >> 13u) & 0x3FFu;
+                            return static_cast<std::uint16_t>(sign | exp | mant);
+                        };
+                        const std::uint32_t a0 = static_cast<std::uint32_t>(f32_to_f16(base.r)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(base.g)) << 16u);
+                        const std::uint32_t a1 = static_cast<std::uint32_t>(f32_to_f16(base.b)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(base_a)) << 16u);
+                        const std::uint32_t a2 = static_cast<std::uint32_t>(f32_to_f16(diff0.r)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(diff0.g)) << 16u);
+                        const std::uint32_t a3 = static_cast<std::uint32_t>(f32_to_f16(diff0.b)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(diff1.r)) << 16u);
+                        const std::uint32_t m0 = static_cast<std::uint32_t>(f32_to_f16(l0x)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(l0y)) << 16u);
+                        const std::uint32_t m1 = static_cast<std::uint32_t>(f32_to_f16(l0z)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(diff1.g)) << 16u);
+                        const std::uint32_t m2 = static_cast<std::uint32_t>(f32_to_f16(l1x)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(l1y)) << 16u);
+                        const std::uint32_t m3 = static_cast<std::uint32_t>(f32_to_f16(l1z)) |
+                            (static_cast<std::uint32_t>(f32_to_f16(diff1.b)) << 16u);
+                        d76_add = {std::bit_cast<float>(a0), std::bit_cast<float>(a1),
+                                   std::bit_cast<float>(a2), std::bit_cast<float>(a3)};
+                        d76_mul = {std::bit_cast<float>(m0), std::bit_cast<float>(m1),
+                                   std::bit_cast<float>(m2), std::bit_cast<float>(m3)};
+                        d76_gpu_ok = true;
+                    }
+                }
+            }
+            if (d76_gpu_ok) {
+                GeGpuHardwareTransform packed_hw = cpu_lighting_effective
+                    ? build_gpu_hardware_transform(commands, transform, false, false)
+                    : hw;
+                packed_hw.vertex_color_affine = cpu_lighting_effective;
+                packed_hw.vertex_color_mul = d76_mul;
+                packed_hw.vertex_color_add = d76_add;
+                packed_hw.logical_prim_batches = std::max<std::uint32_t>(1u, logical_primitive_count);
+                packed_hw.unique_vertices_decoded = static_cast<std::uint32_t>(decode_count);
+                packed_hw.index_reuses = count > decode_count ? count - static_cast<std::uint32_t>(decode_count) : 0u;
+
+                std::size_t packed_tris = 0u;
+                if (strips.merged) {
+                    packed_hw.primitive = 3u;
+                    packed_tris = strips.triangle_count();
+                    triangle_indices.resize(packed_tris * 3u);
+                    strips.write_triangles(triangle_indices.data());
+                } else if (!indexed && primitive == 4u && count > 2u) {
+                    packed_hw.primitive = 4u;
+                    packed_tris = count - 2u;
+                } else if (!indexed && primitive == 3u && (count % 3u) == 0u) {
+                    packed_hw.primitive = 3u;
+                    packed_tris = count / 3u;
+                } else {
+                    const auto occ_idx = [&](std::size_t i) -> std::uint32_t {
+                        if (!indexed) return static_cast<std::uint32_t>(i);
+                        if (contiguous_decode) return occurrence_indices[i] - contiguous_first;
+                        return occurrence_remap[i];
+                    };
+                    packed_hw.primitive = 3u;
+                    if (primitive == 3u) {
+                        packed_tris = count / 3u;
+                        triangle_indices.reserve(packed_tris * 3u);
+                        for (std::size_t i = 0u; i + 2u < count; i += 3u) {
+                            triangle_indices.push_back(occ_idx(i));
+                            triangle_indices.push_back(occ_idx(i + 1u));
+                            triangle_indices.push_back(occ_idx(i + 2u));
+                        }
+                    } else if (primitive == 4u && count > 2u) {
+                        packed_tris = count - 2u;
+                        triangle_indices.reserve(packed_tris * 3u);
+                        for (std::size_t i = 0u; i + 2u < count; ++i) {
+                            if ((i & 1u) == 0u) {
+                                triangle_indices.push_back(occ_idx(i));
+                                triangle_indices.push_back(occ_idx(i + 1u));
+                                triangle_indices.push_back(occ_idx(i + 2u));
+                            } else {
+                                triangle_indices.push_back(occ_idx(i + 1u));
+                                triangle_indices.push_back(occ_idx(i));
+                                triangle_indices.push_back(occ_idx(i + 2u));
+                            }
+                        }
+                    } else if (primitive == 5u && count > 2u) {
+                        packed_tris = count - 2u;
+                        triangle_indices.reserve(packed_tris * 3u);
+                        for (std::size_t i = 1u; i + 1u < count; ++i) {
+                            triangle_indices.push_back(occ_idx(0u));
+                            triangle_indices.push_back(occ_idx(i));
+                            triangle_indices.push_back(occ_idx(i + 1u));
+                        }
+                    }
+                }
+                bool accepted = false;
+                if (packed_tris > 0u) {
+                    PhaseTimer accumulate_timer(g_ge_gpu_accumulate_ns);
+                    accepted = ge_gpu_backend_accumulate_hardware_packed_d76(
+                        effective_draw, packed_hw, d76_packed_mode,
+                        std::span<const std::byte>(
+                            reinterpret_cast<const std::byte *>(contiguous_raw), contiguous_raw_bytes),
+                        static_cast<std::uint32_t>(decode_count), triangle_indices);
+                }
+                if (accepted) {
+                    if (collect_diagnostic_stats) {
+                        stats.decoded_vertices += decode_count;
+                        stats.triangles += packed_tris;
+                    }
+                    advance_stream();
+                    return true;
+                }
+                triangle_indices.clear();
+            }
+        }
+
+        // Fallback for lit/skinned/morphed/sparse/debug draws and for any backend]=])
+
     set(${code} "${${code}}" PARENT_SCOPE)
 endfunction()

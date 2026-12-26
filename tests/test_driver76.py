@@ -25,6 +25,53 @@ class BootTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 port.optimize_register_access(invalid)
 
+    def test_vfpu_load_store_and_vtfm_rewrites_are_idempotent(self):
+        source = (
+            b"namespace psprecomp {\n"
+            b"    std::uint32_t jump_target = 0u;\n"
+            b"    { const std::uint32_t vfpu_address = ctx.gpr[29] + static_cast<std::uint32_t>(80);\n"
+            b"      float vfpu_value[4]{\n"
+            b"        std::bit_cast<float>(aot_mem.aot_load32(vfpu_address + 0u)),\n"
+            b"        std::bit_cast<float>(aot_mem.aot_load32(vfpu_address + 4u)),\n"
+            b"        std::bit_cast<float>(aot_mem.aot_load32(vfpu_address + 8u)),\n"
+            b"        std::bit_cast<float>(aot_mem.aot_load32(vfpu_address + 12u))};\n"
+            b"      ctx.write_vfpu_vector_ct<18u, 4u>(vfpu_value); }\n"
+            b"    { float vfpu_value[4]{}; ctx.read_vfpu_vector_ct<15u, 4u>(vfpu_value);\n"
+            b"      const std::uint32_t vfpu_address = ctx.gpr[29] + static_cast<std::uint32_t>(1264);\n"
+            b"      aot_mem.aot_store32(vfpu_address + 0u, std::bit_cast<std::uint32_t>(vfpu_value[0]));\n"
+            b"      aot_mem.aot_store32(vfpu_address + 4u, std::bit_cast<std::uint32_t>(vfpu_value[1]));\n"
+            b"      aot_mem.aot_store32(vfpu_address + 8u, std::bit_cast<std::uint32_t>(vfpu_value[2]));\n"
+            b"      aot_mem.aot_store32(vfpu_address + 12u, std::bit_cast<std::uint32_t>(vfpu_value[3])); }\n"
+            b"    { float vfpu_matrix[16]{}, vfpu_target_raw[4]{}, vfpu_target[4]{}, vfpu_result[4]{};\n"
+            b"      ctx.read_vfpu_matrix(vfpu_matrix, 32u, 3u);\n"
+            b"      ctx.read_vfpu_vector_ct<18u, 3u>(vfpu_target_raw);\n"
+            b"      constexpr std::uint32_t vfpu_side = 3u;\n"
+            b"      constexpr std::uint32_t vfpu_input_length = 3u;\n"
+            b"      for (std::uint32_t i = 0; i < 4u; ++i) vfpu_target[i] = i < vfpu_input_length ? vfpu_target_raw[i] : 0.0f;\n"
+            b"      if (vfpu_side - 1u >= vfpu_input_length) vfpu_target[vfpu_side - 1u] = 1.0f;\n"
+            b"      for (std::uint32_t row = 0; row + 1u < vfpu_side; ++row) {\n"
+            b"        float sum = 0.0f;\n"
+            b"        for (std::uint32_t column = 0; column < vfpu_side; ++column) sum += vfpu_matrix[row * 4u + column] * vfpu_target[column];\n"
+            b"        vfpu_result[row] = sum;\n"
+            b"      }\n"
+            b"      float vfpu_final_row[4]{vfpu_matrix[(vfpu_side - 1u) * 4u + 0u], vfpu_matrix[(vfpu_side - 1u) * 4u + 1u],\n"
+            b"                              vfpu_matrix[(vfpu_side - 1u) * 4u + 2u], vfpu_matrix[(vfpu_side - 1u) * 4u + 3u]};\n"
+            b"      ctx.apply_vfpu_source_prefix_ct<4u, 0u>(vfpu_final_row);\n"
+            b"      ctx.apply_vfpu_source_prefix_ct<4u, 1u>(vfpu_target);\n"
+            b"      for (std::uint32_t column = 0; column < 4u; ++column) vfpu_result[vfpu_side - 1u] += vfpu_final_row[column] * vfpu_target[column];\n"
+            b"      const std::uint32_t vfpu_destination_prefix = ctx.vfpu_ctrl[2];\n"
+            b"      const std::uint32_t vfpu_last_lane = vfpu_side - 1u;\n"
+            b"      ctx.vfpu_ctrl[2] = ((vfpu_destination_prefix & (1u << 8u)) << vfpu_last_lane) |\n"
+            b"                         ((vfpu_destination_prefix & 3u) << (vfpu_last_lane * 2u));\n"
+            b"      ctx.write_vfpu_vector_with_destination_prefix(vfpu_result, 15u, vfpu_side); }\n"
+        )
+        result = port.optimize_register_access(source)
+        self.assertIn(b"aot_mem.aot_load128(vfpu_address, vfpu_value);", result)
+        self.assertIn(b"aot_mem.aot_store128(vfpu_address, vfpu_value);", result)
+        self.assertIn(b"ctx.execute_vfpu_vtfm_ct<15u, 32u, 18u, 3u, 3u>();", result)
+        self.assertIn(b"{ const std::uint32_t vfpu_address = d76_gpr[29] + static_cast<std::uint32_t>(80);", result)
+        self.assertEqual(port.optimize_register_access(result), result)
+
     def test_runtime_diagnostic_must_be_explicit(self):
         good = "Functions: 42\nRuntime stopped: VBlank diagnostic stop at 120\n"
         self.assertTrue(port.reached_vblank(good, 4, 120))

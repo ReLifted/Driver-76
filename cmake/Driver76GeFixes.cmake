@@ -16,6 +16,14 @@ function(driver76_apply_ge_fixes sources_var)
     string(REPLACE "${hdr_anchor}"
         "${hdr_anchor}\n    bool stencil_test_enabled{};\n    std::uint32_t stencil_function{};\n    std::uint32_t stencil_reference{};\n    std::uint32_t stencil_mask{};\n    std::uint32_t stencil_sfail{};\n    std::uint32_t stencil_zfail{};\n    std::uint32_t stencil_zpass{};\n    std::uint32_t min_z{0u};\n    std::uint32_t max_z{65535u};"
         hdr_src "${hdr_src}")
+    set(hdr_p0115_anchor "bool ge_gpu_backend_accumulate_hardware_packed_0115(")
+    string(FIND "${hdr_src}" "${hdr_p0115_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find packed_0115 decl in ge_gpu_backend.hpp")
+    endif()
+    string(REPLACE "${hdr_p0115_anchor}"
+        "bool ge_gpu_backend_accumulate_hardware_packed_d76(\n    const GeGpuDrawDescriptor &draw,\n    const GeGpuHardwareTransform &transform,\n    std::uint32_t packed_mode,\n    std::span<const std::byte> packed_vertices,\n    std::uint32_t vertex_count,\n    std::span<const std::uint32_t> triangle_indices) noexcept;\n${hdr_p0115_anchor}"
+        hdr_src "${hdr_src}")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/ge_gpu_backend.hpp" CONTENT "${hdr_src}" @ONLY)
 
     # 2. Patch ge_renderer.cpp to decode GE stencil commands (0x24, 0xDC, 0xDD)
@@ -368,6 +376,468 @@ function(driver76_apply_ge_fixes sources_var)
     endif()
     string(REPLACE "${nat_idx_anchor}"
         "        const char *text = std::getenv(\"PSPRECOMP_DX12_NATIVE_INDEXED_DRAW\");\n        if (text == nullptr || *text == '\\0') return true;"
+        dx12_src "${dx12_src}")
+
+    # Phase 1 DX12 optimizations:
+    # 1. Triple buffering (kFrameCount = 3) to avoid GPU fence stalls at 250-500+ FPS.
+    set(kfc_anchor "constexpr UINT kFrameCount = 2u;")
+    string(FIND "${dx12_src}" "${kfc_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find kFrameCount in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${kfc_anchor}" "constexpr UINT kFrameCount = 3u;" dx12_src "${dx12_src}")
+
+    # 2. Early-out select_cloud_camera when no cloud cameras were observed (avoids
+    #    per-frame std::vector heap allocation and full s.batches scan).
+    set(scc_anchor "const CloudCameraCandidate *select_cloud_camera(const Dx12GeState &s) noexcept {\n    if (s.display_framebuffer == 0u) return nullptr;")
+    string(FIND "${dx12_src}" "${scc_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find select_cloud_camera anchor in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${scc_anchor}"
+        "const CloudCameraCandidate *select_cloud_camera(const Dx12GeState &s) noexcept {\n    if (s.cloud_cameras.empty() || s.display_framebuffer == 0u) return nullptr;"
+        dx12_src "${dx12_src}")
+
+    # 3. 64-bit word fnv1a64 hash (8x-10x faster on decoded RGBA8 texture uploads).
+    set(fnv_anchor "std::uint64_t fnv1a64(std::span<const std::byte> bytes) noexcept {\n    std::uint64_t hash = 1469598103934665603ull;\n    for (const std::byte b : bytes) {\n        hash ^= static_cast<std::uint8_t>(b);\n        hash *= 1099511628211ull;\n    }\n    return hash;\n}")
+    string(FIND "${dx12_src}" "${fnv_anchor}" pos)
+    if(pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find fnv1a64 anchor in ge_gpu_backend_dx12.cpp")
+    endif()
+    string(REPLACE "${fnv_anchor}" [=[std::uint64_t fnv1a64(std::span<const std::byte> bytes) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const std::byte *p = bytes.data();
+    std::size_t n = bytes.size();
+    while (n >= 8u) {
+        std::uint64_t word{};
+        std::memcpy(&word, p, 8u);
+        hash ^= word;
+        hash *= 1099511628211ull;
+        p += 8;
+        n -= 8u;
+    }
+    while (n-- > 0u) {
+        hash ^= static_cast<std::uint8_t>(*p++);
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}]=] dx12_src "${dx12_src}")
+
+    # 4. Release CPU texture.rgba8 immediately after GPU upload & skip dead
+    #    s.last_texture_rgba.assign() copy unless readback is active.
+    set(tex_struct_anchor "    std::vector<std::byte> rgba8;\n};")
+    set(tex_evict1_anchor "        s.texture_cache_bytes -= std::min<std::uint64_t>(s.texture_cache_bytes, found->second.rgba8.size());")
+    set(tex_evict2_anchor "        s.texture_cache_bytes -= std::min<std::uint64_t>(\n            s.texture_cache_bytes, victim->second.rgba8.size());")
+    set(tex_keep_anchor "    texture.rgba8 = std::move(packed);")
+    set(tex_last_anchor "    s.last_texture_rgba.assign(texture.rgba8.begin(), texture.rgba8.begin() + static_cast<std::size_t>(base_width) * base_height * 4u);")
+    set(tex_done_anchor "        texture.pending_upload.Reset();\n    }\n    s.pending_texture_keys.clear();")
+    foreach(needle IN ITEMS "${tex_struct_anchor}" "${tex_evict1_anchor}" "${tex_evict2_anchor}" "${tex_keep_anchor}" "${tex_last_anchor}" "${tex_done_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find texture memory anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${tex_struct_anchor}"
+        "    std::size_t resident_bytes{};\n    std::vector<std::byte> rgba8;\n};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${tex_evict1_anchor}"
+        "        s.texture_cache_bytes -= std::min<std::uint64_t>(s.texture_cache_bytes, found->second.resident_bytes);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${tex_evict2_anchor}"
+        "        s.texture_cache_bytes -= std::min<std::uint64_t>(\n            s.texture_cache_bytes, victim->second.resident_bytes);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${tex_keep_anchor}"
+        "    texture.resident_bytes = packed.size();\n    texture.rgba8 = std::move(packed);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${tex_last_anchor}"
+        "    if (s.readback_enabled) s.last_texture_rgba.assign(texture.rgba8.begin(), texture.rgba8.begin() + static_cast<std::size_t>(base_width) * base_height * 4u);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${tex_done_anchor}"
+        "        texture.pending_upload.Reset();\n        std::vector<std::byte>().swap(texture.rgba8);\n    }\n    s.pending_texture_keys.clear();"
+        dx12_src "${dx12_src}")
+
+    # 5. Fast 2-slot inline cache for find_framebuffer_target() (Driver '76 uses
+    #    only 2 targets 0x0 and 0x44000; avoids ~5,000 unordered_map probes/frame).
+    set(fb_state_anchor "    std::unordered_map<std::uint32_t, Dx12FramebufferTarget> frame_targets;")
+    set(fb_find_anchor "Dx12FramebufferTarget *find_framebuffer_target(Dx12GeState &s, std::uint32_t address) noexcept {\n    const auto found = s.frame_targets.find(address & 0x001FFFF0u);\n    return found == s.frame_targets.end() ? nullptr : &found->second;\n}\n\nconst Dx12FramebufferTarget *find_framebuffer_target(const Dx12GeState &s,\n                                                      std::uint32_t address) noexcept {\n    const auto found = s.frame_targets.find(address & 0x001FFFF0u);\n    return found == s.frame_targets.end() ? nullptr : &found->second;\n}")
+    set(fb_ins_anchor "    s.frame_targets.emplace(address, std::move(target));")
+    set(fb_clr_anchor "    s.frame_targets.clear();")
+    foreach(needle IN ITEMS "${fb_state_anchor}" "${fb_find_anchor}" "${fb_ins_anchor}" "${fb_clr_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find framebuffer cache anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${fb_state_anchor}"
+        "    std::unordered_map<std::uint32_t, Dx12FramebufferTarget> frame_targets;\n    std::array<std::uint32_t, 4> fb_fast_addr{0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};\n    std::array<Dx12FramebufferTarget *, 4> fb_fast_ptr{};\n    std::uint32_t fb_fast_count{};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${fb_find_anchor}" [=[Dx12FramebufferTarget *find_framebuffer_target(Dx12GeState &s, std::uint32_t address) noexcept {
+    const std::uint32_t addr = address & 0x001FFFF0u;
+    const std::uint32_t n = s.fb_fast_count;
+    for (std::uint32_t i = 0u; i < n; ++i)
+        if (s.fb_fast_addr[i] == addr) return s.fb_fast_ptr[i];
+    if (n == s.frame_targets.size()) return nullptr;
+    const auto found = s.frame_targets.find(addr);
+    return found == s.frame_targets.end() ? nullptr : &found->second;
+}
+
+const Dx12FramebufferTarget *find_framebuffer_target(const Dx12GeState &s,
+                                                      std::uint32_t address) noexcept {
+    const std::uint32_t addr = address & 0x001FFFF0u;
+    const std::uint32_t n = s.fb_fast_count;
+    for (std::uint32_t i = 0u; i < n; ++i)
+        if (s.fb_fast_addr[i] == addr) return s.fb_fast_ptr[i];
+    if (n == s.frame_targets.size()) return nullptr;
+    const auto found = s.frame_targets.find(addr);
+    return found == s.frame_targets.end() ? nullptr : &found->second;
+}]=] dx12_src "${dx12_src}")
+    string(REPLACE "${fb_ins_anchor}"
+        "    auto [fb_it, fb_ins] = s.frame_targets.emplace(address, std::move(target));\n    if (fb_ins && s.fb_fast_count < s.fb_fast_addr.size()) {\n        s.fb_fast_addr[s.fb_fast_count] = address;\n        s.fb_fast_ptr[s.fb_fast_count] = &fb_it->second;\n        ++s.fb_fast_count;\n    }"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${fb_clr_anchor}"
+        "    s.frame_targets.clear();\n    s.fb_fast_count = 0u;\n    s.fb_fast_addr.fill(0xFFFFFFFFu);\n    s.fb_fast_ptr.fill(nullptr);"
+        dx12_src "${dx12_src}")
+
+    # 6. Separate opaque pixel shader (PSMainOpaque without discard) so opaque
+    #    world geometry keeps hardware Early-Z / Hi-Z enabled.
+    set(ps_blob_anchor "    ComPtr<ID3DBlob> pixel_shader;")
+    set(ps_end_anchor "    if ((FramebufferFormat & 0x10u) != 0u) color.a = saturate(color.a * 2.0);\n    return QuantizeFramebuffer(color, FramebufferFormat);\n}\n)HLSL\";")
+    set(ps_comp_anchor "    hr = D3DCompile(shader, std::strlen(shader), \"PSPNativeDX12GE\", nullptr, nullptr,\n                    \"PSMain\", \"ps_5_1\", flags, 0u, &s.pixel_shader, &errors);")
+    set(ps_pso_anchor "    pso.PS = {s.pixel_shader->GetBufferPointer(), s.pixel_shader->GetBufferSize()};")
+    set(ps_reset_anchor "    s.pixel_shader.Reset();")
+    set(ps_pkey_anchor "    key |= static_cast<std::uint64_t>(color_write_mask(draw) & 0xFu) << 8u;")
+    foreach(needle IN ITEMS "${ps_blob_anchor}" "${ps_end_anchor}" "${ps_comp_anchor}" "${ps_pso_anchor}" "${ps_reset_anchor}" "${ps_pkey_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find opaque PS anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${ps_blob_anchor}"
+        "    ComPtr<ID3DBlob> pixel_shader;\n    ComPtr<ID3DBlob> pixel_shader_opaque;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${ps_end_anchor}" [=[    if ((FramebufferFormat & 0x10u) != 0u) color.a = saturate(color.a * 2.0);
+    return QuantizeFramebuffer(color, FramebufferFormat);
+}
+float4 PSMainOpaque(VSOut input) : SV_TARGET {
+    const uint4 textureControl = uint4(TextureControlPacked & 0xFFu,
+        (TextureControlPacked >> 8u) & 0xFFu, (TextureControlPacked >> 16u) & 0xFFu,
+        (TextureControlPacked >> 24u) & 0xFFu);
+    const uint4 textureEnv = uint4(TextureEnvPacked & 0xFFu,
+        (TextureEnvPacked >> 8u) & 0xFFu, (TextureEnvPacked >> 16u) & 0xFFu, 0u);
+    const uint4 fogControl = uint4(FogControlPacked & 0xFFu,
+        (FogControlPacked >> 8u) & 0xFFu, (FogControlPacked >> 16u) & 0xFFu,
+        (FogControlPacked >> 24u) & 0xFFu);
+    float4 color = saturate(input.color);
+    if (textureControl.w != 0u) {
+        float q = abs(input.q) < 1.0e-20 ? 1.0 : input.q;
+        float2 uv = input.uv / q;
+        float4 texel = SourceTexture.Sample(SourceSampler, uv);
+        color = ApplyTextureFunction(color, texel, textureControl, textureEnv);
+    }
+    if (fogControl.w != 0u) {
+        float3 fog = float3(fogControl.xyz) / 255.0;
+        color.rgb = lerp(fog, color.rgb, saturate(input.fogFactor));
+    }
+    if ((FramebufferFormat & 0x10u) != 0u) color.a = saturate(color.a * 2.0);
+    return QuantizeFramebuffer(color, FramebufferFormat);
+}
+)HLSL";]=] dx12_src "${dx12_src}")
+    string(REPLACE "${ps_comp_anchor}"
+        "${ps_comp_anchor}\n    if (FAILED(hr)) { error = errors ? std::string(static_cast<const char *>(errors->GetBufferPointer()), errors->GetBufferSize()) : hr_text(hr, \"D3DCompile(DX12 GE PS)\"); return false; }\n    errors.Reset();\n    hr = D3DCompile(shader, std::strlen(shader), \"PSPNativeDX12GE\", nullptr, nullptr,\n                    \"PSMainOpaque\", \"ps_5_1\", flags, 0u, &s.pixel_shader_opaque, &errors);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${ps_pso_anchor}"
+        "    ID3DBlob *ps = (!draw.alpha_test_enabled && s.pixel_shader_opaque) ? s.pixel_shader_opaque.Get() : s.pixel_shader.Get();\n    pso.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${ps_reset_anchor}"
+        "    s.pixel_shader.Reset();\n    s.pixel_shader_opaque.Reset();"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${ps_pkey_anchor}"
+        "${ps_pkey_anchor}\n    if (draw.alpha_test_enabled) key |= (std::uint64_t{1} << 56u);"
+        dx12_src "${dx12_src}")
+
+    # Phase 2 DX12 optimizations:
+    # Direct GPU packed vertex shaders for Driver '76's dominant city/world formats:
+    #   packed_d76_mode == 1 -> vtype 0x000121 (12 B: u8 UV + s8 N + pad + s16 XYZ, 73.6% of verts)
+    #   packed_d76_mode == 2 -> vtype 0x0000A1 ( 8 B: u8 UV + s8 N + s8 XYZ, 11.9% of verts)
+    # Eliminates 85.5% of CPU vertex decoding, world transform, normal lighting, and
+    # GeGpuVertex(64B)->Dx12UploadVertex(36B) conversion.
+    set(p2_batch_anchor "    bool packed_0115{};")
+    set(p2_state_vec_anchor "    std::vector<std::byte> packed_0115_vertices;")
+    set(p2_state_vs_anchor "    ComPtr<ID3DBlob> packed_0115_vertex_shader;")
+    set(p2_merge_anchor "    if (a.packed_0115 != b.packed_0115) return false;")
+    set(p2_hlsl_anchor "bool AlphaPass(uint fn, uint lhs, uint rhs) {")
+    set(p2_comp_anchor "    hr = D3DCompile(shader, std::strlen(shader), \"PSPNativeDX12GE\", nullptr, nullptr,\n                    \"VSMainPacked0115\", \"vs_5_1\", flags, 0u,\n                    &s.packed_0115_vertex_shader, &errors);")
+    set(p2_cpipe_sig "ComPtr<ID3D12PipelineState> create_pipeline(Dx12GeState &s,\n                                            const GeGpuDrawDescriptor &draw,\n                                            bool packed_0115, bool cull_enabled,\n                                            bool accept_counter_clockwise,\n                                            std::string &error) noexcept {")
+    set(p2_cpipe_vs "    ID3DBlob *vs = packed_0115 ? s.packed_0115_vertex_shader.Get() : s.vertex_shader.Get();\n    pso.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};\n    ID3DBlob *ps = (!draw.alpha_test_enabled && s.pixel_shader_opaque) ? s.pixel_shader_opaque.Get() : s.pixel_shader.Get();\n    pso.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};\n    pso.InputLayout = packed_0115\n        ? D3D12_INPUT_LAYOUT_DESC{packed_layout, static_cast<UINT>(std::size(packed_layout))}\n        : D3D12_INPUT_LAYOUT_DESC{layout, static_cast<UINT>(std::size(layout))};")
+    set(p2_pfor_anchor "ID3D12PipelineState *pipeline_for(Dx12GeState &s, const GeGpuDrawDescriptor &draw,\n                                  bool packed_0115, bool cull_enabled,\n                                  bool accept_counter_clockwise, std::string &error) noexcept {\n    const std::uint64_t key = pipeline_key(draw) |\n        (packed_0115 ? (std::uint64_t{1} << 63u) : 0u) |\n        (cull_enabled ? (std::uint64_t{1} << 62u) : 0u) |\n        (accept_counter_clockwise ? (std::uint64_t{1} << 61u) : 0u);\n    const auto found = s.pipelines.find(key);\n    if (found != s.pipelines.end()) return found->second.Get();\n    ComPtr<ID3D12PipelineState> pipeline = create_pipeline(\n        s, draw, packed_0115, cull_enabled, accept_counter_clockwise, error);")
+    set(p2_clr_anchor "    s.packed_0115_vertices.clear();")
+    set(p2_rst_anchor "    s.packed_0115_vertex_shader.Reset();")
+    set(p2_acc_cap_anchor "        s.packed_0115_vertices.size() +")
+    set(p2_acc_fn_anchor "bool ge_gpu_backend_accumulate_hardware_packed_0115(")
+    set(p2_fin_empty "    if ((s.vertices.empty() && s.packed_0115_vertices.empty()) || s.batches.empty()) {")
+    set(p2_fin_off "    const std::size_t packed_offset = (vertex_bytes + 3u) & ~std::size_t{3u};\n    const std::size_t packed_bytes = s.packed_0115_vertices.size();\n    const std::size_t index_offset = (packed_offset + packed_bytes + 3u) & ~std::size_t{3u};")
+    set(p2_fin_cpy "    if (packed_bytes != 0u)\n        std::memcpy(frame.mapped_upload + packed_offset, s.packed_0115_vertices.data(), packed_bytes);")
+    set(p2_fin_vb "    const D3D12_VERTEX_BUFFER_VIEW packed_vb{\n        frame.upload_buffer->GetGPUVirtualAddress() + packed_offset,\n        static_cast<UINT>(packed_bytes), 10u};")
+    set(p2_fin_act "    bool active_packed_0115 = false;\n    bool active_vertex_layout_valid = false;")
+    set(p2_fin_bind "        if (!active_vertex_layout_valid || active_packed_0115 != batch.packed_0115) {\n            const D3D12_VERTEX_BUFFER_VIEW &active_vb = batch.packed_0115 ? packed_vb : vb;\n            s.list->IASetVertexBuffers(0u, 1u, &active_vb);\n            active_packed_0115 = batch.packed_0115;\n            active_vertex_layout_valid = true;\n        }\n\n        const bool batch_cull = batch.hardware_transform && batch.transform.cull_enabled;\n        const bool batch_accept_ccw = batch_cull && batch.transform.accept_counter_clockwise;\n        const std::uint64_t batch_pipeline_key = pipeline_key(batch.draw) |\n            (batch.packed_0115 ? (std::uint64_t{1} << 63u) : 0u) |\n            (batch_cull ? (std::uint64_t{1} << 62u) : 0u) |\n            (batch_accept_ccw ? (std::uint64_t{1} << 61u) : 0u);\n        if (active_pipeline == nullptr || batch_pipeline_key != active_pipeline_key) {\n            ID3D12PipelineState *pipeline = pipeline_for(\n                s, batch.draw, batch.packed_0115, batch_cull, batch_accept_ccw, error);")
+    set(p2_stub_anchor "bool ge_gpu_backend_accumulate_hardware_packed_0115(const GeGpuDrawDescriptor &, const GeGpuHardwareTransform &, std::span<const std::byte>, std::uint32_t, std::span<const std::uint32_t>) noexcept { return false; }")
+    foreach(needle IN ITEMS "${p2_batch_anchor}" "${p2_state_vec_anchor}" "${p2_state_vs_anchor}" "${p2_merge_anchor}"
+            "${p2_hlsl_anchor}" "${p2_comp_anchor}" "${p2_cpipe_sig}" "${p2_cpipe_vs}" "${p2_pfor_anchor}"
+            "${p2_clr_anchor}" "${p2_rst_anchor}" "${p2_acc_cap_anchor}" "${p2_acc_fn_anchor}"
+            "${p2_fin_empty}" "${p2_fin_off}" "${p2_fin_cpy}" "${p2_fin_vb}" "${p2_fin_act}" "${p2_fin_bind}" "${p2_stub_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find Phase 2 packed VS anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${p2_batch_anchor}"
+        "    bool packed_0115{};\n    std::uint8_t packed_d76_mode{};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_state_vec_anchor}"
+        "    std::vector<std::byte> packed_0115_vertices;\n    std::vector<std::byte> packed_0121_vertices;\n    std::vector<std::byte> packed_00a1_vertices;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_state_vs_anchor}"
+        "    ComPtr<ID3DBlob> packed_0115_vertex_shader;\n    ComPtr<ID3DBlob> packed_0121_vertex_shader;\n    ComPtr<ID3DBlob> packed_00a1_vertex_shader;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_merge_anchor}"
+        "    if (a.packed_0115 != b.packed_0115 || a.packed_d76_mode != b.packed_d76_mode) return false;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_hlsl_anchor}" [=[)HLSL"
+R"HLSL(
+VSOut D76FinishPackedVS(float3 model, float2 rawUv, float3 rn) {
+    VSOut o = (VSOut)0;
+    o.clipDist = float2(1.0, 1.0);
+    float4 p = float4(model, 1.0);
+    float clipW = dot(TransformRow3, p);
+    if (abs(clipW) < 1.0e-12) clipW = 1.0;
+    float rawClipZ = dot(TransformRow2, p);
+    bool depthClip = (TransformControl.y & 1u) != 0u;
+    uint minZInt = (TransformControl.y >> 16u) & 0xFFFFu;
+    uint maxZInt = (TransformControl.z >> 16u) & 0xFFFFu;
+    bool customZRange = (minZInt > 0u) || (maxZInt < 65535u);
+    float minZ = float(minZInt) * (1.0 / 65535.0);
+    float maxZ = float(maxZInt) * (1.0 / 65535.0);
+    o.clipDist = customZRange ? float2(rawClipZ - minZ * clipW, maxZ * clipW - rawClipZ) : float2(1.0, 1.0);
+    float clipZ = rawClipZ;
+    if (!depthClip) clipZ = clamp(clipZ, 0.0, clipW);
+    float clipX = dot(TransformRow0, p);
+    float clipY = dot(TransformRow1, p);
+    float loZ = customZRange ? (minZ * clipW) : 0.0;
+    float hiZ = customZRange ? (maxZ * clipW) : clipW;
+    bool zInside = (!depthClip && !customZRange) || (rawClipZ >= loZ && rawClipZ <= hiZ);
+    bool guardDiscard = false;
+    if (clipW > 0.0 && zInside) {
+        float invW = 1.0 / clipW;
+        float offX = float(TransformControl.w & 0xFFFFu) * (1.0 / 16.0);
+        float offY = float((TransformControl.w >> 16u) & 0xFFFFu) * (1.0 / 16.0);
+        float rawX = (clipX * invW + 1.0) * FogParameters.z + offX;
+        float rawY = (1.0 - clipY * invW) * FogParameters.w + offY;
+        guardDiscard = (rawX < 0.0 || rawX >= 4096.0 || rawY < 0.0 || rawY >= 4096.0);
+    }
+    if (guardDiscard) {
+        float qnan = asfloat(0x7FC00000u);
+        o.position = float4(qnan, qnan, qnan, qnan);
+        o.color = float4(0.0, 0.0, 0.0, 0.0);
+        o.uv = float2(0.0, 0.0);
+        o.q = 1.0;
+        o.fogFactor = 0.0;
+        o.clipDist = float2(-1.0, -1.0);
+    } else {
+        o.position = float4(clipX, clipY, clipZ, clipW);
+        o.uv = rawUv * UvScaleOffset.xy + UvScaleOffset.zw;
+        float viewZ = dot(ModelToViewZ, p);
+        o.fogFactor = saturate((viewZ + FogParameters.x) * FogParameters.y);
+        if ((TransformControl.z & 1u) != 0u) {
+            uint4 la = asuint(VertexColorAdd);
+            uint4 lm = asuint(VertexColorMul);
+            float3 baseRgb = float3(f16tof32(la.x & 0xFFFFu), f16tof32(la.x >> 16u), f16tof32(la.y & 0xFFFFu));
+            float baseA = f16tof32(la.y >> 16u);
+            float3 diff0 = float3(f16tof32(la.z & 0xFFFFu), f16tof32(la.z >> 16u), f16tof32(la.w & 0xFFFFu));
+            float3 diff1 = float3(f16tof32(la.w >> 16u), f16tof32(lm.y >> 16u), f16tof32(lm.w >> 16u));
+            float3 l0 = float3(f16tof32(lm.x & 0xFFFFu), f16tof32(lm.x >> 16u), f16tof32(lm.y & 0xFFFFu));
+            float3 l1 = float3(f16tof32(lm.z & 0xFFFFu), f16tof32(lm.z >> 16u), f16tof32(lm.w & 0xFFFFu));
+            float l2 = dot(rn, rn);
+            float invLen = (l2 > 1.0e-12) ? rsqrt(l2) : 0.0;
+            float ndotl0 = (l2 > 1.0e-12) ? max(0.0, dot(l0, rn) * invLen) : max(0.0, l0.z);
+            float ndotl1 = (l2 > 1.0e-12) ? max(0.0, dot(l1, rn) * invLen) : max(0.0, l1.z);
+            float3 lit = saturate(baseRgb + diff0 * ndotl0 + diff1 * ndotl1);
+            o.color = float4(floor(lit * 255.0 + 0.5) * (1.0 / 255.0), baseA);
+        } else {
+            o.color = VertexColorAdd;
+        }
+        o.q = 1.0;
+    }
+    return o;
+}
+struct VSInPacked0121 { uint3 raw : TEXCOORD3; };
+VSOut VSMainPacked0121(VSInPacked0121 input) {
+    uint3 r = input.raw;
+    float2 rawUv = float2(float(r.x & 0xFFu), float((r.x >> 8u) & 0xFFu)) * (1.0 / 128.0);
+    float3 rn = float3(float(asint(r.x << 8u) >> 24), float(asint(r.x) >> 24), float(asint(r.y << 24u) >> 24));
+    float3 model = float3(float(asint(r.y) >> 16), float(asint(r.z << 16u) >> 16), float(asint(r.z) >> 16)) * (1.0 / 32768.0);
+    return D76FinishPackedVS(model, rawUv, rn);
+}
+struct VSInPacked00A1 { uint2 raw : TEXCOORD3; };
+VSOut VSMainPacked00A1(VSInPacked00A1 input) {
+    uint2 r = input.raw;
+    float2 rawUv = float2(float(r.x & 0xFFu), float((r.x >> 8u) & 0xFFu)) * (1.0 / 128.0);
+    float3 rn = float3(float(asint(r.x << 8u) >> 24), float(asint(r.x) >> 24), float(asint(r.y << 24u) >> 24));
+    float3 model = float3(float(asint(r.y << 16u) >> 24), float(asint(r.y << 8u) >> 24), float(asint(r.y) >> 24)) * (1.0 / 128.0);
+    return D76FinishPackedVS(model, rawUv, rn);
+}
+
+bool AlphaPass(uint fn, uint lhs, uint rhs) {]=] dx12_src "${dx12_src}")
+    string(REPLACE "${p2_comp_anchor}"
+        "${p2_comp_anchor}\n    if (FAILED(hr)) { error = errors ? std::string(static_cast<const char *>(errors->GetBufferPointer()), errors->GetBufferSize()) : hr_text(hr, \"D3DCompile(DX12 GE packed 0115 VS)\"); return false; }\n    errors.Reset();\n    hr = D3DCompile(shader, std::strlen(shader), \"PSPNativeDX12GE\", nullptr, nullptr,\n                    \"VSMainPacked0121\", \"vs_5_1\", flags, 0u,\n                    &s.packed_0121_vertex_shader, &errors);\n    if (FAILED(hr)) { error = errors ? std::string(static_cast<const char *>(errors->GetBufferPointer()), errors->GetBufferSize()) : hr_text(hr, \"D3DCompile(DX12 GE packed 0121 VS)\"); return false; }\n    errors.Reset();\n    hr = D3DCompile(shader, std::strlen(shader), \"PSPNativeDX12GE\", nullptr, nullptr,\n                    \"VSMainPacked00A1\", \"vs_5_1\", flags, 0u,\n                    &s.packed_00a1_vertex_shader, &errors);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_cpipe_sig}"
+        "ComPtr<ID3D12PipelineState> create_pipeline(Dx12GeState &s,\n                                            const GeGpuDrawDescriptor &draw,\n                                            bool packed_0115, std::uint8_t packed_d76_mode, bool cull_enabled,\n                                            bool accept_counter_clockwise,\n                                            std::string &error) noexcept {"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_cpipe_vs}" [=[    static const D3D12_INPUT_ELEMENT_DESC packed_0121_layout[] = {
+        {"TEXCOORD", 3u, DXGI_FORMAT_R32G32B32_UINT, 0u, 0u,
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u},
+    };
+    static const D3D12_INPUT_ELEMENT_DESC packed_00a1_layout[] = {
+        {"TEXCOORD", 3u, DXGI_FORMAT_R32G32_UINT, 0u, 0u,
+         D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0u},
+    };
+    ID3DBlob *vs = packed_0115 ? s.packed_0115_vertex_shader.Get()
+        : (packed_d76_mode == 1u ? s.packed_0121_vertex_shader.Get()
+        : (packed_d76_mode == 2u ? s.packed_00a1_vertex_shader.Get() : s.vertex_shader.Get()));
+    ID3DBlob *ps = (!draw.alpha_test_enabled && s.pixel_shader_opaque)
+        ? s.pixel_shader_opaque.Get() : s.pixel_shader.Get();
+    pso.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pso.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pso.InputLayout = packed_0115
+        ? D3D12_INPUT_LAYOUT_DESC{packed_layout, static_cast<UINT>(std::size(packed_layout))}
+        : (packed_d76_mode == 1u
+            ? D3D12_INPUT_LAYOUT_DESC{packed_0121_layout, 1u}
+            : (packed_d76_mode == 2u
+                ? D3D12_INPUT_LAYOUT_DESC{packed_00a1_layout, 1u}
+                : D3D12_INPUT_LAYOUT_DESC{layout, static_cast<UINT>(std::size(layout))}));]=]
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_pfor_anchor}"
+        "ID3D12PipelineState *pipeline_for(Dx12GeState &s, const GeGpuDrawDescriptor &draw,\n                                  bool packed_0115, std::uint8_t packed_d76_mode, bool cull_enabled,\n                                  bool accept_counter_clockwise, std::string &error) noexcept {\n    const std::uint64_t key = pipeline_key(draw) |\n        (packed_0115 ? (std::uint64_t{1} << 63u) : 0u) |\n        (static_cast<std::uint64_t>(packed_d76_mode & 3u) << 57u) |\n        (cull_enabled ? (std::uint64_t{1} << 62u) : 0u) |\n        (accept_counter_clockwise ? (std::uint64_t{1} << 61u) : 0u);\n    const auto found = s.pipelines.find(key);\n    if (found != s.pipelines.end()) return found->second.Get();\n    ComPtr<ID3D12PipelineState> pipeline = create_pipeline(\n        s, draw, packed_0115, packed_d76_mode, cull_enabled, accept_counter_clockwise, error);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_clr_anchor}"
+        "    s.packed_0115_vertices.clear();\n    s.packed_0121_vertices.clear();\n    s.packed_00a1_vertices.clear();"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_rst_anchor}"
+        "    s.packed_0115_vertex_shader.Reset();\n    s.packed_0121_vertex_shader.Reset();\n    s.packed_00a1_vertex_shader.Reset();"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_acc_cap_anchor}"
+        "        s.packed_0115_vertices.size() + s.packed_0121_vertices.size() + s.packed_00a1_vertices.size() +"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_acc_fn_anchor}" [=[bool ge_gpu_backend_accumulate_hardware_packed_d76(
+    const GeGpuDrawDescriptor &draw,
+    const GeGpuHardwareTransform &transform,
+    std::uint32_t packed_mode,
+    std::span<const std::byte> packed_vertices,
+    std::uint32_t vertex_count,
+    std::span<const std::uint32_t> triangle_indices) noexcept {
+    Dx12GeState &s = state();
+    if (!s.enabled || vertex_count == 0u || (packed_mode != 1u && packed_mode != 2u))
+        return false;
+    const std::size_t stride = packed_mode == 1u ? 12u : 8u;
+    if (packed_vertices.size() != static_cast<std::size_t>(vertex_count) * stride)
+        return false;
+    const bool indexed = !triangle_indices.empty();
+    const std::size_t emitted_count = indexed ? triangle_indices.size() : static_cast<std::size_t>(vertex_count);
+    if (emitted_count == 0u ||
+        (transform.primitive == 4u ? emitted_count < 3u : (emitted_count % 3u) != 0u))
+        return false;
+    auto &dest_vec = packed_mode == 1u ? s.packed_0121_vertices : s.packed_00a1_vertices;
+    const std::size_t first_byte = dest_vec.size();
+    const std::size_t first_vertex64 = first_byte / stride;
+    if (first_vertex64 > std::numeric_limits<std::uint32_t>::max() ||
+        s.indices.size() > std::numeric_limits<std::uint32_t>::max())
+        return false;
+    const std::size_t required = s.vertices.size() * sizeof(Dx12UploadVertex) +
+        s.packed_0115_vertices.size() + s.packed_0121_vertices.size() + s.packed_00a1_vertices.size() +
+        packed_vertices.size() + (s.indices.size() + (indexed ? triangle_indices.size() : 0u)) * sizeof(std::uint32_t) + 32u;
+    if (required > kGeometryUploadCapacity) {
+        ++s.report.game_vertex_overflows;
+        return false;
+    }
+    const std::uint32_t first_vertex = static_cast<std::uint32_t>(first_vertex64);
+    const std::uint32_t first_index = static_cast<std::uint32_t>(s.indices.size());
+    try {
+        dest_vec.resize(first_byte + packed_vertices.size());
+        std::memcpy(dest_vec.data() + first_byte, packed_vertices.data(), packed_vertices.size());
+        if (indexed) {
+            s.indices.resize(first_index + triangle_indices.size());
+            std::memcpy(s.indices.data() + first_index, triangle_indices.data(),
+                        triangle_indices.size() * sizeof(std::uint32_t));
+        }
+        const std::uint32_t logical = std::max<std::uint32_t>(1u, transform.logical_prim_batches);
+        const std::uint32_t feedback_address = draw.texture_address & 0x001FFFF0u;
+        const bool framebuffer_feedback = draw.texture_enabled &&
+            find_framebuffer_target(s, feedback_address) != nullptr;
+        Dx12Batch batch{};
+        batch.draw = draw;
+        batch.first_vertex = first_vertex;
+        batch.vertex_count = vertex_count;
+        batch.first_index = first_index;
+        batch.index_count = indexed ? static_cast<std::uint32_t>(triangle_indices.size()) : 0u;
+        batch.indexed = indexed;
+        batch.packed_d76_mode = static_cast<std::uint8_t>(packed_mode);
+        batch.logical_draw_count = logical;
+        batch.framebuffer_feedback = framebuffer_feedback;
+        batch.feedback_address = feedback_address;
+        batch.hardware_transform = true;
+        batch.transform = transform;
+        bool sampled_texture = false;
+        if (draw.texture_enabled && !framebuffer_feedback) {
+            if (Dx12Texture *tex = find_cached_texture(s, texture_key(draw)); tex != nullptr && tex->image) {
+                batch.bound_srv_index = tex->srv_index;
+                batch.bound_sampler_index = tex->sampler_index;
+                sampled_texture = true;
+            }
+        } else if (framebuffer_feedback) {
+            sampled_texture = true;
+        }
+        (void)append_or_merge_batch(s, std::move(batch));
+        s.report.game_draw_calls += logical;
+        s.report.game_triangles += transform.primitive == 4u
+            ? (emitted_count > 2u ? emitted_count - 2u : 0u) : emitted_count / 3u;
+        s.report.game_vertices += emitted_count;
+        s.report.hw_transform_draw_calls += logical;
+        s.report.hw_transform_vertices += vertex_count;
+        s.report.hw_transform_prim_batches += logical;
+        s.report.hw_transform_unique_vertices_decoded += transform.unique_vertices_decoded;
+        s.report.hw_transform_index_reuses += transform.index_reuses;
+        if (draw.texture_enabled && sampled_texture) s.report.textured_game_draw_calls += logical;
+        else if (draw.texture_enabled) s.report.game_textured_draws_without_texture += logical;
+        return true;
+    } catch (...) {
+        dest_vec.resize(first_byte);
+        s.indices.resize(first_index);
+        ++s.report.game_vertex_overflows;
+        return false;
+    }
+}
+
+bool ge_gpu_backend_accumulate_hardware_packed_0115(]=] dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_empty}"
+        "    if ((s.vertices.empty() && s.packed_0115_vertices.empty() && s.packed_0121_vertices.empty() && s.packed_00a1_vertices.empty()) || s.batches.empty()) {"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_off}"
+        "    const std::size_t packed_offset = (vertex_bytes + 3u) & ~std::size_t{3u};\n    const std::size_t packed_bytes = s.packed_0115_vertices.size();\n    const std::size_t packed_0121_offset = (packed_offset + packed_bytes + 3u) & ~std::size_t{3u};\n    const std::size_t packed_0121_bytes = s.packed_0121_vertices.size();\n    const std::size_t packed_00a1_offset = (packed_0121_offset + packed_0121_bytes + 3u) & ~std::size_t{3u};\n    const std::size_t packed_00a1_bytes = s.packed_00a1_vertices.size();\n    const std::size_t index_offset = (packed_00a1_offset + packed_00a1_bytes + 3u) & ~std::size_t{3u};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_cpy}"
+        "    if (packed_bytes != 0u)\n        std::memcpy(frame.mapped_upload + packed_offset, s.packed_0115_vertices.data(), packed_bytes);\n    if (packed_0121_bytes != 0u)\n        std::memcpy(frame.mapped_upload + packed_0121_offset, s.packed_0121_vertices.data(), packed_0121_bytes);\n    if (packed_00a1_bytes != 0u)\n        std::memcpy(frame.mapped_upload + packed_00a1_offset, s.packed_00a1_vertices.data(), packed_00a1_bytes);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_vb}"
+        "    const D3D12_VERTEX_BUFFER_VIEW packed_vb{\n        frame.upload_buffer->GetGPUVirtualAddress() + packed_offset,\n        static_cast<UINT>(packed_bytes), 10u};\n    const D3D12_VERTEX_BUFFER_VIEW packed_0121_vb{\n        frame.upload_buffer->GetGPUVirtualAddress() + packed_0121_offset,\n        static_cast<UINT>(packed_0121_bytes), 12u};\n    const D3D12_VERTEX_BUFFER_VIEW packed_00a1_vb{\n        frame.upload_buffer->GetGPUVirtualAddress() + packed_00a1_offset,\n        static_cast<UINT>(packed_00a1_bytes), 8u};"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_act}"
+        "    std::uint8_t active_vertex_layout_mode = 0xFFu;\n    bool active_vertex_layout_valid = false;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_fin_bind}"
+        "        const std::uint8_t batch_vlayout = batch.packed_0115 ? 1u : (batch.packed_d76_mode != 0u ? static_cast<std::uint8_t>(batch.packed_d76_mode + 1u) : 0u);\n        if (!active_vertex_layout_valid || active_vertex_layout_mode != batch_vlayout) {\n            const D3D12_VERTEX_BUFFER_VIEW &active_vb = batch_vlayout == 1u ? packed_vb : (batch_vlayout == 2u ? packed_0121_vb : (batch_vlayout == 3u ? packed_00a1_vb : vb));\n            s.list->IASetVertexBuffers(0u, 1u, &active_vb);\n            active_vertex_layout_mode = batch_vlayout;\n            active_vertex_layout_valid = true;\n        }\n\n        const bool batch_cull = batch.hardware_transform && batch.transform.cull_enabled;\n        const bool batch_accept_ccw = batch_cull && batch.transform.accept_counter_clockwise;\n        const std::uint64_t batch_pipeline_key = pipeline_key(batch.draw) |\n            (batch.packed_0115 ? (std::uint64_t{1} << 63u) : 0u) |\n            (static_cast<std::uint64_t>(batch.packed_d76_mode & 3u) << 57u) |\n            (batch_cull ? (std::uint64_t{1} << 62u) : 0u) |\n            (batch_accept_ccw ? (std::uint64_t{1} << 61u) : 0u);\n        if (active_pipeline == nullptr || batch_pipeline_key != active_pipeline_key) {\n            ID3D12PipelineState *pipeline = pipeline_for(\n                s, batch.draw, batch.packed_0115, batch.packed_d76_mode, batch_cull, batch_accept_ccw, error);"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${p2_stub_anchor}"
+        "bool ge_gpu_backend_accumulate_hardware_packed_d76(const GeGpuDrawDescriptor &, const GeGpuHardwareTransform &, std::uint32_t, std::span<const std::byte>, std::uint32_t, std::span<const std::uint32_t>) noexcept { return false; }\n${p2_stub_anchor}"
         dx12_src "${dx12_src}")
 
     set(adapted_dx12 "${CMAKE_BINARY_DIR}/driver76_ge_gpu_backend_dx12.cpp")

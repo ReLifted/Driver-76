@@ -340,11 +340,7 @@ function(driver76_profile)
     string(REPLACE "${ge_sig_bad}" "                    return d76_abort_corrupted_list(\"Unsupported GE SIGNAL behavior \" + std::to_string(behavior));" host "${host}")
     string(REPLACE "${ge_finish_ok}" "                if (list.state == GeListState::Completed) {\n                    d76_clean_ge_state = ge_state;\n                    d76_has_clean_ge_state = true;\n                }\n                d76_ge_consecutive_aborts = 0u;\n                list.pc = next_pc;\n                log_ge_histogram(list);\n                return true;" host "${host}")
     string(REPLACE "${ge_cmd_limit}" "    return d76_abort_corrupted_list(\"GE display list exceeded command safety limit\");" host "${host}")
-    string(REPLACE "${ge_step_end}" [=[        d76_prev_pc = op_pc;
-        d76_prev_op = op;
-        d76_prev_base = ge_state.commands[kGeCommandBase];
-        d76_prev_offset = ge_state.offset_address;
-        list.pc = next_pc;
+    string(REPLACE "${ge_step_end}" [=[        list.pc = next_pc;
     }]=] host "${host}")
     # Savedata robustness: atomic writes (temp file + rename) so a crash during
     # autosave can never truncate/corrupt an existing profile, real timestamps
@@ -461,10 +457,128 @@ void report_disc_read_stats() {]=] host "${host}")
         message(FATAL_ERROR "Cannot find GE command flag update block in vcs_profile.cpp")
     endif()
     string(REPLACE "${ge_flags_anchor}"
-        "        static constexpr std::array<std::uint8_t, 256> kD76GeCmdFlags = []() constexpr {\n            std::array<std::uint8_t, 256> t{};\n            for (std::uint32_t c = 0u; c < 256u; ++c) {\n                std::uint8_t f = 0u;\n                if (ge_command_affects_gpu_draw_descriptor(c)) f |= 1u;\n                if (c == 0x17u || (c >= 0x18u && c <= 0x1Bu) || c == 0x53u || (c >= 0x54u && c <= 0x58u) || (c >= 0x5Bu && c <= 0x5Du) || (c >= 0x5Fu && c <= 0x9Au)) f |= 2u;\n                if (c >= 0x3Cu && c <= 0x3Fu) f |= 4u;\n                else if ((c >= 0x42u && c <= 0x47u) || c == 0x4Cu || c == 0x4Du) f |= 8u;\n                if (c >= 0x2Au && c <= 0x41u) f |= 16u;\n                if (c == 0xC4u) f |= 32u;\n                t[c] = f;\n            }\n            return t;\n        }();\n        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        const std::uint8_t cmd_flags = kD76GeCmdFlags[command];\n        if (cmd_flags != 0u) {\n            if (op != previous_command) {\n                if (cmd_flags & 1u) ++ge_draw_state_revision;\n                if (cmd_flags & 2u) ++ge_lighting_state_revision;\n                if (cmd_flags & 8u) ++ge_camera_state_revision;\n            }\n            if (cmd_flags & 4u) ++ge_camera_state_revision;\n            if (cmd_flags & 32u) ++ge_draw_state_revision;\n            if (cmd_flags & 16u) {\n                const bool d76_can_burst = (async_stall == nullptr && list.stall == 0u && !ge_histogram);\n                if (command == 0x3Bu) {\n                    std::uint32_t wi = ge_state.transform.world_cursor & 0xFu;\n                    if (wi < 12u) ge_state.transform.world[wi] = std::bit_cast<float>(data << 8u);\n                    wi = (wi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Bu) break;\n                            if (wi < 12u) ge_state.transform.world[wi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            wi = (wi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Bu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.world_cursor = wi;\n                } else if (command == 0x3Au) {\n                    ge_state.transform.world_cursor = data & 0xFu;\n                } else if (command == 0x2Bu) {\n                    std::uint32_t bi = ge_state.transform.bone_cursor & 0x7Fu;\n                    if (bi < ge_state.transform.bones.size()) ge_state.transform.bones[bi] = std::bit_cast<float>(data << 8u);\n                    bi = (bi + 1u) & 0x7Fu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x2Bu) break;\n                            if (bi < ge_state.transform.bones.size()) ge_state.transform.bones[bi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            bi = (bi + 1u) & 0x7Fu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x2Bu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.bone_cursor = bi;\n                } else if (command == 0x2Au) {\n                    ge_state.transform.bone_cursor = data & 0x7Fu;\n                } else if (command == 0x3Du) {\n                    std::uint32_t vi = ge_state.transform.view_cursor & 0xFu;\n                    if (vi < 12u) ge_state.transform.view[vi] = std::bit_cast<float>(data << 8u);\n                    vi = (vi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Du) break;\n                            if (vi < 12u) ge_state.transform.view[vi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            vi = (vi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Du] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.view_cursor = vi;\n                } else if (command == 0x3Cu) {\n                    ge_state.transform.view_cursor = data & 0xFu;\n                } else if (command == 0x3Fu) {\n                    std::uint32_t pi = ge_state.transform.projection_cursor & 0xFu;\n                    ge_state.transform.projection[pi] = std::bit_cast<float>(data << 8u);\n                    pi = (pi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Fu) break;\n                            ge_state.transform.projection[pi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            pi = (pi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Fu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.projection_cursor = pi;\n                } else {\n                    update_ge_transform_state(ge_state.transform, command, data);\n                }\n            }\n        }"
+        "        static constexpr std::array<std::uint8_t, 256> kD76GeCmdFlags = []() constexpr {\n            std::array<std::uint8_t, 256> t{};\n            for (std::uint32_t c = 0u; c < 256u; ++c) {\n                std::uint8_t f = 0u;\n                if (ge_command_affects_gpu_draw_descriptor(c)) f |= 1u;\n                if (c == 0x17u || (c >= 0x18u && c <= 0x1Bu) || c == 0x53u || (c >= 0x54u && c <= 0x58u) || (c >= 0x5Bu && c <= 0x5Du) || (c >= 0x5Fu && c <= 0x9Au)) f |= 2u;\n                if (c >= 0x3Cu && c <= 0x3Fu) f |= 4u;\n                else if ((c >= 0x42u && c <= 0x47u) || c == 0x4Cu || c == 0x4Du) f |= 8u;\n                if (c >= 0x2Au && c <= 0x41u) f |= 16u;\n                if (c == 0xC4u) f |= 32u;\n                t[c] = f;\n            }\n            return t;\n        }();\n        const std::uint32_t previous_command = ge_state.commands[command];\n        ge_state.commands[command] = op;\n        const std::uint8_t cmd_flags = kD76GeCmdFlags[command];\n        if (cmd_flags != 0u) {\n            if (op != previous_command) {\n                if (cmd_flags & 1u) ++ge_draw_state_revision;\n                if (cmd_flags & 2u) ++ge_lighting_state_revision;\n                if (cmd_flags & 8u) ++ge_camera_state_revision;\n            }\n            if (cmd_flags & 4u) ++ge_camera_state_revision;\n            if (cmd_flags & 32u) ++ge_draw_state_revision;\n            if (cmd_flags & 16u) {\n                const bool d76_can_burst = (effective_stall == 0u && !ge_histogram);\n                if (command == 0x3Bu) {\n                    std::uint32_t wi = ge_state.transform.world_cursor & 0xFu;\n                    if (wi < 12u) ge_state.transform.world[wi] = std::bit_cast<float>(data << 8u);\n                    wi = (wi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Bu) break;\n                            if (wi < 12u) ge_state.transform.world[wi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            wi = (wi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Bu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.world_cursor = wi;\n                } else if (command == 0x3Au) {\n                    ge_state.transform.world_cursor = data & 0xFu;\n                } else if (command == 0x2Bu) {\n                    std::uint32_t bi = ge_state.transform.bone_cursor & 0x7Fu;\n                    if (bi < ge_state.transform.bones.size()) ge_state.transform.bones[bi] = std::bit_cast<float>(data << 8u);\n                    bi = (bi + 1u) & 0x7Fu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x2Bu) break;\n                            if (bi < ge_state.transform.bones.size()) ge_state.transform.bones[bi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            bi = (bi + 1u) & 0x7Fu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x2Bu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.bone_cursor = bi;\n                } else if (command == 0x2Au) {\n                    ge_state.transform.bone_cursor = data & 0x7Fu;\n                } else if (command == 0x3Du) {\n                    std::uint32_t vi = ge_state.transform.view_cursor & 0xFu;\n                    if (vi < 12u) ge_state.transform.view[vi] = std::bit_cast<float>(data << 8u);\n                    vi = (vi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Du) break;\n                            if (vi < 12u) ge_state.transform.view[vi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            vi = (vi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Du] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.view_cursor = vi;\n                } else if (command == 0x3Cu) {\n                    ge_state.transform.view_cursor = data & 0xFu;\n                } else if (command == 0x3Fu) {\n                    std::uint32_t pi = ge_state.transform.projection_cursor & 0xFu;\n                    ge_state.transform.projection[pi] = std::bit_cast<float>(data << 8u);\n                    pi = (pi + 1u) & 0xFu;\n                    if (d76_can_burst) {\n                        std::uint32_t cur_pc = (op_pc + 4u) & 0x0FFFFFFFu;\n                        std::uint32_t burst = 0u;\n                        while (list.executed_commands + 1u + burst < kMaximumCommandsPerRun) {\n                            const std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;\n                            if (off > ge_ram_limit4) break;\n                            std::uint32_t nxt{};\n                            std::memcpy(&nxt, ge_ram_data + off, 4u);\n                            if ((nxt >> 24u) != 0x3Fu) break;\n                            ge_state.transform.projection[pi] = std::bit_cast<float>((nxt & 0x00FFFFFFu) << 8u);\n                            pi = (pi + 1u) & 0xFu;\n                            op = nxt;\n                            cur_pc = (cur_pc + 4u) & 0x0FFFFFFFu;\n                            ++burst;\n                        }\n                        if (burst != 0u) {\n                            ge_state.commands[0x3Fu] = op;\n                            list.executed_commands += burst;\n                            if (count_ge_commands) ge_commands_this_vblank += burst;\n                            list.pc = (op_pc + burst * 4u) & 0x0FFFFFFFu;\n                        }\n                    }\n                    ge_state.transform.projection_cursor = pi;\n                } else {\n                    update_ge_transform_state(ge_state.transform, command, data);\n                }\n            }\n        }"
         host "${host}")
     string(REPLACE "        std::uint32_t next_pc = (op_pc + 4u) & 0x0FFFFFFFu;"
                    "        std::uint32_t next_pc = (list.pc + 4u) & 0x0FFFFFFFu;" host "${host}")
+    # Fast sequential state-register inner loop in execute_ge_list() when no stall
+    # or diagnostic histogram is active: consumes consecutive state commands (>=0x15,
+    # non-matrix) directly from guest RAM without re-entering the switch or stall check.
+    set(ge_default_anchor "        default:\n            // State-setting commands are retained in ge_state.commands and are\n            // consumed by the renderer as support is added.\n            break;")
+    string(FIND "${host}" "${ge_default_anchor}" gdef_pos)
+    if(gdef_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find execute_ge_list default case in vcs_profile.cpp")
+    endif()
+    string(REPLACE "${ge_default_anchor}" [=[        default:
+            if (effective_stall == 0u && !ge_histogram && !count_ge_commands &&
+                command >= 0x15u && (cmd_flags & 16u) == 0u) {
+                const std::uint32_t cur_pc = next_pc;
+                std::uint32_t off = (cur_pc & 0x1FFFFFFFu) - psprecomp::GuestMemory::kPhysicalBase;
+                const std::uint64_t remaining = kMaximumCommandsPerRun - list.executed_commands;
+                std::uint32_t burst = 0u;
+                while (burst < remaining && off <= ge_ram_limit4) {
+                    std::uint32_t nxt{};
+                    std::memcpy(&nxt, ge_ram_data + off, 4u);
+                    const std::uint32_t nc = nxt >> 24u;
+                    const std::uint8_t nf = kD76GeCmdFlags[nc];
+                    if (nc < 0x15u || (nf & 16u) != 0u) break;
+                    const std::uint32_t prev = ge_state.commands[nc];
+                    ge_state.commands[nc] = nxt;
+                    if (nf != 0u) {
+                        if (nxt != prev) {
+                            if (nf & 1u) ++ge_draw_state_revision;
+                            if (nf & 2u) ++ge_lighting_state_revision;
+                            if (nf & 8u) ++ge_camera_state_revision;
+                        }
+                        if (nf & 32u) ++ge_draw_state_revision;
+                    }
+                    off += 4u;
+                    ++burst;
+                }
+                if (burst != 0u) {
+                    list.executed_commands += burst;
+                    next_pc = (cur_pc + burst * 4u) & 0x0FFFFFFFu;
+                }
+            }
+            break;]=] host "${host}")
+
+    # Enable async GE execution by default (overridable via PSPRECOMP_GE_ASYNC=0)
+    # and fix the scheduler deadlock where a blocking semaphore/event wait never
+    # received the GE FINISH callback from a sleeping submitter thread.
+    set(ge_async_en_anchor "bool ge_async_enabled() noexcept {\n    static const bool enabled = [] {\n        const char *value = std::getenv(\"PSPRECOMP_GE_ASYNC\");\n        return value != nullptr && *value != '\\0' && std::strcmp(value, \"0\") != 0;\n    }();\n    return enabled;\n}")
+    set(ge_async_drain_anchor "    while (!ready.empty()) {\n        GeAsyncCompletion completion = std::move(ready.front());\n        ready.pop_front();\n        auto &pending = pending_guest_callbacks[completion.submitter_uid];\n        pending.insert(pending.end(), completion.callbacks.begin(), completion.callbacks.end());\n    }")
+    set(ge_sem_block_anchor "        const psprecomp::AllegrexContext suspended = make_wait_context(ctx);\n        const std::uint64_t deadline = timeout_ptr != 0u\n            ? virtual_time_us + rt.memory().load32(timeout_ptr) : 0u;\n        it->second.waiters.push_back(SemaphoreWaiter{thread_table.current_uid, suspended, amount,")
+    set(ge_ev_block_anchor "        const psprecomp::AllegrexContext suspended = make_wait_context(ctx);\n        const std::uint64_t deadline = timeout_ptr != 0u\n            ? virtual_time_us + rt.memory().load32(timeout_ptr) : 0u;\n        it->second.waiters.push_back(EventFlagWaiter{")
+    foreach(needle IN ITEMS "${ge_async_en_anchor}" "${ge_async_drain_anchor}" "${ge_sem_block_anchor}" "${ge_ev_block_anchor}")
+        string(FIND "${host}" "${needle}" gapos2)
+        if(gapos2 EQUAL -1)
+            message(FATAL_ERROR "Cannot find GE async fix anchor in vcs_profile.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${ge_async_en_anchor}" [=[bool ge_async_enabled() noexcept {
+    static const bool enabled = [] {
+        const char *value = std::getenv("PSPRECOMP_GE_ASYNC");
+        if (value == nullptr || *value == '\0') return true;
+        return std::strcmp(value, "0") != 0 && std::strcmp(value, "false") != 0 &&
+               std::strcmp(value, "off") != 0;
+    }();
+    return enabled;
+}]=] host "${host}")
+    string(REPLACE "${ge_async_drain_anchor}" [=[    while (!ready.empty()) {
+        GeAsyncCompletion completion = std::move(ready.front());
+        ready.pop_front();
+        std::int32_t target_uid = completion.submitter_uid;
+        const auto sub_it = thread_table.threads.find(target_uid);
+        if (sub_it == thread_table.threads.end() || sub_it->second.state != ThreadState::Running) {
+            const auto cur_it = thread_table.threads.find(thread_table.current_uid);
+            if (cur_it != thread_table.threads.end() && cur_it->second.state == ThreadState::Running)
+                target_uid = thread_table.current_uid;
+        }
+        auto &pending = pending_guest_callbacks[target_uid];
+        pending.insert(pending.end(), completion.callbacks.begin(), completion.callbacks.end());
+    }
+}
+
+bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) {
+    if (!ge_async_running()) return false;
+    const bool has_completions = ge_async.completion_count.load(std::memory_order_acquire) != 0u;
+    const bool has_inflight = ge_async.outstanding.load(std::memory_order_acquire) != 0u;
+    if (has_completions) {
+        ge_async_drain_completions();
+        if (!ge_async_check_fatal(rt)) return true;
+    } else if (thread_table.continuations.empty() && has_inflight) {
+        if (!ge_async_wait_idle(rt)) return true;
+    } else if (!thread_table.continuations.empty() || pending_guest_callbacks.empty()) {
+        return false;
+    }
+    return maybe_start_pending_guest_callback(ctx);]=] host "${host}")
+    # Adopt stranded GE callbacks owned by sleeping/delayed threads on any running thread
+    # so an async GE FINISH callback can never deadlock behind a sleeping submitter.
+    set(ge_cb_adopt_anchor "    return start_next_guest_callback(ctx, true);\n}")
+    string(FIND "${host}" "${ge_cb_adopt_anchor}" gcb_pos)
+    if(gcb_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find maybe_start_pending_guest_callback return in vcs_profile.cpp")
+    endif()
+    string(REPLACE "${ge_cb_adopt_anchor}" [=[    if (!pending_guest_callbacks.empty() && !pending_guest_callbacks.contains(thread_table.current_uid)) {
+        for (auto it = pending_guest_callbacks.begin(); it != pending_guest_callbacks.end(); ) {
+            const auto owner = thread_table.threads.find(it->first);
+            if (owner == thread_table.threads.end() || owner->second.state != ThreadState::Running) {
+                auto &dst = pending_guest_callbacks[thread_table.current_uid];
+                dst.insert(dst.end(), it->second.begin(), it->second.end());
+                it = pending_guest_callbacks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    return start_next_guest_callback(ctx, true);
+}]=] host "${host}")
+    string(REPLACE "${ge_sem_block_anchor}"
+        "        if (d76_try_service_ge_async_before_block(rt, ctx)) return;\n${ge_sem_block_anchor}"
+        host "${host}")
+    string(REPLACE "${ge_ev_block_anchor}"
+        "        if (d76_try_service_ge_async_before_block(rt, ctx)) return;\n${ge_ev_block_anchor}"
+        host "${host}")
 
     # Direct 32 MB RAM command fetch in execute_ge_list (eliminates ~7,000
     # 64 KiB window misses/frame on CALL/RET) + bump draw revision on list entry
@@ -488,7 +602,7 @@ void report_disc_read_stats() {]=] host "${host}")
         message(FATAL_ERROR "Cannot find promote_expired_delays in vcs_profile.cpp")
     endif()
     string(REPLACE "std::vector<TimedWait> timed_waits;"
-                   "std::vector<TimedWait> timed_waits;\nstd::uint64_t d76_next_deadline_us = 0u;\nstd::uint64_t d76_main_loop_activity_epoch = 0u;" host "${host}")
+                   "std::vector<TimedWait> timed_waits;\nstd::uint64_t d76_next_deadline_us = 0u;\nstd::atomic<std::uint64_t> d76_main_loop_activity_epoch{0u};" host "${host}")
     string(REPLACE "${ped_anchor}"
         "void promote_expired_delays() {\n    if (virtual_time_us < d76_next_deadline_us) return;\n    struct ExpiredDelay {\n        std::int32_t uid{};\n        std::uint64_t deadline{};\n        std::uint64_t sequence{};\n        psprecomp::AllegrexContext context{};\n    };\n    static std::vector<ExpiredDelay> expired;\n    expired.clear();\n    std::uint64_t next_deadline = UINT64_MAX;\n    for (const auto &[uid, thread] : thread_table.threads) {\n        if (thread.state == ThreadState::Delayed) {\n            if (thread.delay_until_us <= virtual_time_us) {\n                expired.push_back(ExpiredDelay{uid, thread.delay_until_us, thread.delay_sequence,\n                                               thread.suspended_context});\n            } else if (thread.delay_until_us < next_deadline) {\n                next_deadline = thread.delay_until_us;\n            }\n        }\n    }\n    auto collect_timeouts = [&](auto &objects, const char *tag, const char *object_name) {\n        for (auto &[object_uid, object] : objects) {\n            auto waiter = object.waiters.begin();\n            while (waiter != object.waiters.end()) {\n                if (waiter->timeout_ptr == 0u) {\n                    ++waiter;\n                    continue;\n                }\n                if (waiter->deadline > virtual_time_us) {\n                    if (waiter->deadline < next_deadline) next_deadline = waiter->deadline;\n                    ++waiter;\n                    continue;\n                }\n                finish_timed_wait(*waiter, 0x800201A8u);\n                if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr) {\n                    std::cerr << tag << \" uid=\" << waiter->uid << object_name\n                              << psprecomp::hex32(static_cast<std::uint32_t>(object_uid))\n                              << \" deadline=\" << waiter->deadline\n                              << \" v0=\" << psprecomp::hex32(waiter->context.gpr[2]) << \"\\n\";\n                }\n                expired.push_back(ExpiredDelay{waiter->uid, waiter->deadline,\n                                               waiter->sequence, waiter->context});\n                waiter = object.waiters.erase(waiter);\n            }\n        }\n    };\n    collect_timeouts(semaphore_table.semaphores, \"[sem-timeout]\", \" sema=\");\n    collect_timeouts(event_flag_table.flags, \"[event-timeout]\", \" flag=\");\n    for (auto it = timed_waits.begin(); it != timed_waits.end();) {\n        const auto thread = thread_table.threads.find(it->uid);\n        if (thread == thread_table.threads.end() || thread->second.wait_token != it->token) {\n            it = timed_waits.erase(it);\n            continue;\n        }\n        if (it->deadline > virtual_time_us) {\n            if (it->deadline < next_deadline) next_deadline = it->deadline;\n            ++it;\n            continue;\n        }\n        psprecomp::AllegrexContext context{};\n        if (it->take(context)) {\n            context.set_gpr(2, 0x800201A8u);\n            it->runtime->memory().store32(it->timeout_ptr, 0u);\n            if (std::getenv(\"PSPRECOMP_SCHED_DIAG\") != nullptr)\n                std::cerr << \"[timed-wait] uid=\" << it->uid << \" expired\" << \"\\n\";\n            expired.push_back(ExpiredDelay{it->uid, it->deadline, it->token, context});\n        }\n        it = timed_waits.erase(it);\n    }\n    d76_next_deadline_us = next_deadline;\n    if (expired.empty()) return;\n    if (expired.size() > 1u) {\n        std::sort(expired.begin(), expired.end(), [](const ExpiredDelay &left, const ExpiredDelay &right) {\n            if (left.deadline != right.deadline) return left.deadline < right.deadline;\n            if (left.sequence != right.sequence) return left.sequence < right.sequence;\n            return left.uid < right.uid;\n        });\n    }\n    for (const ExpiredDelay &item : expired) {\n        const auto thread = thread_table.threads.find(item.uid);\n        if (thread != thread_table.threads.end()) enqueue_continuation(item.uid, item.context);\n    }\n}"
         host "${host}")
@@ -505,13 +619,13 @@ void report_disc_read_stats() {]=] host "${host}")
     string(REPLACE "            record.delay_until_us = 100u;"
                    "            record.delay_until_us = 100u;\n            d76_next_deadline_us = 0u;" host "${host}")
     string(REPLACE "    ++ge_draw_state_revision;\n    vcs::d76_bump_clut_cache_generation(async_stall == nullptr);"
-                   "    ++ge_draw_state_revision;\n    ++d76_main_loop_activity_epoch;\n    vcs::d76_bump_clut_cache_generation(async_stall == nullptr);" host "${host}")
+                   "    ++ge_draw_state_revision;\n    d76_main_loop_activity_epoch.fetch_add(1u, std::memory_order_relaxed);\n    vcs::d76_bump_clut_cache_generation(list.stall == 0u && (async_stall == nullptr || async_stall->load(std::memory_order_acquire) == 0u));" host "${host}")
     string(REPLACE "    thread_table = ThreadTable{};"
-                   "    thread_table = ThreadTable{};\n    d76_next_deadline_us = 0u;\n    d76_cpu_intr_enabled = true;\n    d76_unlimited_period_us = 1000u;\n    d76_unlimited_last_vblank_guest_us = 0u;\n    d76_main_loop_activity_epoch = 0u;" host "${host}")
+                   "    thread_table = ThreadTable{};\n    d76_next_deadline_us = 0u;\n    d76_cpu_intr_enabled = true;\n    d76_unlimited_period_us = 1000u;\n    d76_unlimited_last_vblank_guest_us = 0u;\n    d76_main_loop_activity_epoch.store(0u, std::memory_order_relaxed);" host "${host}")
     string(REPLACE "std::uint64_t next_synthetic_vblank_us = 0u;"
                    "std::uint64_t next_synthetic_vblank_us = 0u;\nbool d76_cpu_intr_enabled = true;" host "${host}")
     string(REPLACE "    const std::int32_t previous_uid = thread_table.current_uid;"
-                   "    ++d76_main_loop_activity_epoch;\n    const std::int32_t previous_uid = thread_table.current_uid;" host "${host}")
+                   "    d76_main_loop_activity_epoch.fetch_add(1u, std::memory_order_relaxed);\n    const std::int32_t previous_uid = thread_table.current_uid;" host "${host}")
     string(REPLACE "    runtime.register_hle(\"Kernel_Library\", 0x092968F4u, // sceKernelCpuSuspendIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { ctx.set_gpr(2, 1u); });\n    runtime.register_hle(\"Kernel_Library\", 0x5F10D406u, // sceKernelCpuResumeIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { set_success(ctx); });\n    runtime.register_hle(\"Kernel_Library\", 0x3B84732Du, // sceKernelCpuResumeIntrWithSync\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) { set_success(ctx); });"
                    "    runtime.register_hle(\"Kernel_Library\", 0x092968F4u, // sceKernelCpuSuspendIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            ctx.set_gpr(2, d76_cpu_intr_enabled ? 1u : 0u);\n            d76_cpu_intr_enabled = false;\n        });\n    runtime.register_hle(\"Kernel_Library\", 0x5F10D406u, // sceKernelCpuResumeIntr\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            d76_cpu_intr_enabled = (ctx.gpr[4] != 0u);\n            set_success(ctx);\n        });\n    runtime.register_hle(\"Kernel_Library\", 0x3B84732Du, // sceKernelCpuResumeIntrWithSync\n        [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n            d76_cpu_intr_enabled = (ctx.gpr[4] != 0u);\n            set_success(ctx);\n        });" host "${host}")
     set(starve_anchor "void vcs_starvation_tick(psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    promote_expired_delays();\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;")
@@ -549,9 +663,9 @@ void report_disc_read_stats() {]=] host "${host}")
                    "    const std::uint64_t d76_tick_div = (configured_game_frame_rate() == 0u) ? 32u : 8u;\n    const std::uint64_t d76_default_tick_us = std::max<std::uint64_t>(1u, interval / d76_tick_div);\n    starvation_tick_microseconds = std::max<std::uint64_t>(1u, parse_environment_u64(\"PSPRECOMP_TIME_TICK_US\", d76_default_tick_us));"
                    host "${host}")
     string(REPLACE "    ++display_vblank_index;\n    if (!present_vblank_frame(rt, ctx)) return true;"
-                   "    ++display_vblank_index;\n    ++d76_main_loop_activity_epoch;\n    if (!present_vblank_frame(rt, ctx)) return true;" host "${host}")
+                   "    ++display_vblank_index;\n    d76_main_loop_activity_epoch.fetch_add(1u, std::memory_order_relaxed);\n    if (!present_vblank_frame(rt, ctx)) return true;" host "${host}")
     string(REPLACE "${starve_anchor}"
-        "bool d76_main_loop_tick_impl(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {\n    if (runtime.memory().load32(0x08C0118Cu) == 0u) {\n        ctx.set_gpr(2, 0u);\n        return true;\n    }\n    static bool d76_lod_globals_patched = false;\n    if (!d76_lod_globals_patched) {\n        d76_lod_globals_patched = true;\n        runtime.memory().store32(0x08BFEF48u, 0x43070000u);\n        runtime.memory().store32(0x08BFEF4Cu, 0x42E60000u);\n        runtime.memory().store32(0x08BFEF50u, 0x43340000u);\n        runtime.memory().store32(0x08BF9374u, 0x3F400000u);\n    }\n    static const bool d76_idle_yield_enabled = []() {\n        const char *v = std::getenv(\"DRIVER76_IDLE_YIELD\");\n        return v == nullptr || std::strcmp(v, \"0\") != 0;\n    }();\n    static std::uint64_t last_vb = ~0ULL;\n    static std::uint64_t last_epoch = ~0ULL;\n    static std::uint32_t idle_spins = 0u;\n    if (display_vblank_index != last_vb || d76_main_loop_activity_epoch != last_epoch) {\n        last_vb = display_vblank_index;\n        last_epoch = d76_main_loop_activity_epoch;\n        idle_spins = 0u;\n    } else if (d76_idle_yield_enabled && ++idle_spins >= 2u &&\n               d76_cpu_intr_enabled && thread_table.continuations.empty() &&\n               deferred_ge_callbacks.empty()) {\n        const std::uint64_t period = virtual_vblank_period_us();\n        if (period != 0u && virtual_time_us >= last_waited_vblank_us + 2u * period) {\n            const auto interrupt = find_enabled_vblank_subintr();\n            if (interrupt != sub_interrupts.end() && interrupt->second.enabled && interrupt->second.handler != 0u) {\n                if (d76_next_deadline_us <= virtual_time_us) promote_expired_delays();\n                if (thread_table.continuations.empty()) {\n                    std::uint64_t target = next_synthetic_vblank_us;\n                    if (d76_next_deadline_us > virtual_time_us && d76_next_deadline_us < target)\n                        target = d76_next_deadline_us;\n                    if (target > virtual_time_us) {\n                        virtual_time_us += std::min<std::uint64_t>(target - virtual_time_us, 2000u);\n                    }\n                    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n                    if (virtual_time_us >= next_synthetic_vblank_us) {\n                        ctx.pc = 0x08A39080u;\n                        if (fire_synthetic_vblank(runtime, ctx, true)) {\n                            ++psprecomp::g_runtime_thread_switch_generation_fast;\n                            return false;\n                        }\n                    }\n                }\n                if (!thread_table.continuations.empty()) {\n                    const auto current = thread_table.threads.find(thread_table.current_uid);\n                    if (current != thread_table.threads.end() && current->second.state == ThreadState::Running) {\n                        const auto best = best_ready_thread();\n                        if (best != thread_table.continuations.end() &&\n                            thread_priority(best->uid) < thread_priority(thread_table.current_uid)) {\n                            ctx.pc = 0x08A39080u;\n                            enqueue_continuation(thread_table.current_uid, ctx);\n                            (void)activate_next_thread(ctx, \"idle-yield\");\n                            return false;\n                        }\n                    }\n                }\n            }\n        }\n    }\n    const std::uint64_t usec = virtual_time_us;\n    ctx.set_gpr(2, static_cast<std::uint32_t>(usec));\n    ctx.set_gpr(3, static_cast<std::uint32_t>(usec >> 32u));\n    return true;\n}\n\nvoid vcs_starvation_tick(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n    // Fire synthetic VBlank immediately when its period elapses instead of\n    // waiting for an unrelated audio thread's sceKernelDelayThread (~11.6 ms).\n    if (d76_cpu_intr_enabled && virtual_time_us >= next_synthetic_vblank_us &&\n        fire_synthetic_vblank(runtime, ctx, true)) {\n        ++psprecomp::g_runtime_thread_switch_generation_fast;\n        return;\n    }\n    if (thread_table.continuations.empty()) return;\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;"
+        "bool d76_main_loop_tick_impl(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {\n    if (runtime.memory().load32(0x08C0118Cu) == 0u) {\n        ctx.set_gpr(2, 0u);\n        return true;\n    }\n    static bool d76_lod_globals_patched = false;\n    if (!d76_lod_globals_patched) {\n        d76_lod_globals_patched = true;\n        runtime.memory().store32(0x08BFEF48u, 0x43070000u);\n        runtime.memory().store32(0x08BFEF4Cu, 0x42E60000u);\n        runtime.memory().store32(0x08BFEF50u, 0x43340000u);\n        runtime.memory().store32(0x08BF9374u, 0x3F400000u);\n    }\n    if (ge_async_running() && ge_async.completion_count.load(std::memory_order_acquire) != 0u) {\n        ge_async_drain_completions();\n        if (!ge_async_check_fatal(runtime)) return false;\n        ctx.pc = 0x08A39080u;\n        if (maybe_start_pending_guest_callback(ctx)) {\n            ++psprecomp::g_runtime_thread_switch_generation_fast;\n            return false;\n        }\n    }\n    static const bool d76_idle_yield_enabled = []() {\n        const char *v = std::getenv(\"DRIVER76_IDLE_YIELD\");\n        return v == nullptr || std::strcmp(v, \"0\") != 0;\n    }();\n    static std::uint64_t last_vb = ~0ULL;\n    static std::uint64_t last_epoch = ~0ULL;\n    static std::uint32_t idle_spins = 0u;\n    const std::uint64_t cur_epoch = d76_main_loop_activity_epoch.load(std::memory_order_relaxed);\n    if (display_vblank_index != last_vb || cur_epoch != last_epoch) {\n        last_vb = display_vblank_index;\n        last_epoch = cur_epoch;\n        idle_spins = 0u;\n    } else if (d76_idle_yield_enabled && ++idle_spins >= 2u &&\n               d76_cpu_intr_enabled && thread_table.continuations.empty() &&\n               deferred_ge_callbacks.empty()) {\n        const std::uint64_t period = virtual_vblank_period_us();\n        if (period != 0u && virtual_time_us >= last_waited_vblank_us + 2u * period) {\n            const auto interrupt = find_enabled_vblank_subintr();\n            if (interrupt != sub_interrupts.end() && interrupt->second.enabled && interrupt->second.handler != 0u) {\n                if (d76_next_deadline_us <= virtual_time_us) promote_expired_delays();\n                if (thread_table.continuations.empty()) {\n                    std::uint64_t target = next_synthetic_vblank_us;\n                    if (d76_next_deadline_us > virtual_time_us && d76_next_deadline_us < target)\n                        target = d76_next_deadline_us;\n                    if (target > virtual_time_us) {\n                        virtual_time_us += std::min<std::uint64_t>(target - virtual_time_us, 2000u);\n                    }\n                    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n                    if (virtual_time_us >= next_synthetic_vblank_us) {\n                        ctx.pc = 0x08A39080u;\n                        if (fire_synthetic_vblank(runtime, ctx, true)) {\n                            ++psprecomp::g_runtime_thread_switch_generation_fast;\n                            return false;\n                        }\n                    }\n                }\n                if (!thread_table.continuations.empty()) {\n                    const auto current = thread_table.threads.find(thread_table.current_uid);\n                    if (current != thread_table.threads.end() && current->second.state == ThreadState::Running) {\n                        const auto best = best_ready_thread();\n                        if (best != thread_table.continuations.end() &&\n                            thread_priority(best->uid) < thread_priority(thread_table.current_uid)) {\n                            ctx.pc = 0x08A39080u;\n                            enqueue_continuation(thread_table.current_uid, ctx);\n                            (void)activate_next_thread(ctx, \"idle-yield\");\n                            return false;\n                        }\n                    }\n                }\n            }\n        }\n    }\n    const std::uint64_t usec = virtual_time_us;\n    ctx.set_gpr(2, static_cast<std::uint32_t>(usec));\n    ctx.set_gpr(3, static_cast<std::uint32_t>(usec >> 32u));\n    return true;\n}\n\nvoid vcs_starvation_tick(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {\n    virtual_time_us += starvation_tick_microseconds;\n    if (virtual_time_us >= d76_next_deadline_us) promote_expired_delays();\n    if (ge_async_running() && ge_async.completion_count.load(std::memory_order_acquire) != 0u) {\n        ge_async_drain_completions();\n        if (!ge_async_check_fatal(runtime)) return;\n        if (maybe_start_pending_guest_callback(ctx)) {\n            ++psprecomp::g_runtime_thread_switch_generation_fast;\n            return;\n        }\n    }\n    // Fire synthetic VBlank immediately when its period elapses instead of\n    // waiting for an unrelated audio thread's sceKernelDelayThread (~11.6 ms).\n    if (d76_cpu_intr_enabled && virtual_time_us >= next_synthetic_vblank_us &&\n        fire_synthetic_vblank(runtime, ctx, true)) {\n        ++psprecomp::g_runtime_thread_switch_generation_fast;\n        return;\n    }\n    if (thread_table.continuations.empty()) return;\n\n    const auto current = thread_table.threads.find(thread_table.current_uid);\n    if (current == thread_table.threads.end() || current->second.state != ThreadState::Running) return;\n    const auto best = best_ready_thread();\n    if (best == thread_table.continuations.end()) return;"
         host "${host}")
     string(REPLACE "bool d76_achievement_toast_active() noexcept {"
                    "bool d76_main_loop_tick(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) noexcept {\n    return d76_main_loop_tick_impl(rt, ctx);\n}\n\nbool d76_achievement_toast_active() noexcept {" host "${host}")
@@ -1230,6 +1344,35 @@ void report_disc_read_stats() {]=] host "${host}")
                 return;
             }
             owner_->aot_store32_slow(address, value);
+        }
+        PSPRECOMP_MEMORY_FAST_PATH void aot_load128(std::uint32_t address, float *dst) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+            if (ram_limit32_ >= 12u && offset <= ram_limit32_ - 12u) {
+                std::memcpy(dst, ram_data_ + offset, 16u);
+                return;
+            }
+            const std::uint32_t w[4]{
+                aot_load32(address + 0u), aot_load32(address + 4u),
+                aot_load32(address + 8u), aot_load32(address + 12u),
+            };
+            std::memcpy(dst, w, 16u);
+        }
+        PSPRECOMP_MEMORY_FAST_PATH void aot_store128(std::uint32_t address, const float *src) const {
+            const std::uint32_t offset = (address & 0x1FFFFFFFu) - GuestMemory::kPhysicalBase;
+#if defined(PSPRECOMP_AOT_ASSUME_NO_WRITE_WATCH)
+            if (ram_limit32_ >= 12u && offset <= ram_limit32_ - 12u) {
+#else
+            if (!write_watch_enabled_ && ram_limit32_ >= 12u && offset <= ram_limit32_ - 12u) {
+#endif
+                std::memcpy(ram_data_ + offset, src, 16u);
+                return;
+            }
+            std::uint32_t w[4];
+            std::memcpy(w, src, 16u);
+            aot_store32(address + 0u, w[0]);
+            aot_store32(address + 4u, w[1]);
+            aot_store32(address + 8u, w[2]);
+            aot_store32(address + 12u, w[3]);
         }]=] gm_hdr "${gm_hdr}")
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/d76_inc/psprecomp")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/guest_memory.hpp" CONTENT "${gm_hdr}" @ONLY)
@@ -1343,12 +1486,109 @@ void report_disc_read_stats() {]=] host "${host}")
             vfpu_ctrl[1] = 0xE4u;
             vfpu_ctrl[2] = 0u;
         }
+    }
+
+    [[nodiscard]] static constexpr std::size_t vfpu_matrix_elem_index(
+        std::uint32_t matrix_register, std::uint32_t side, std::uint32_t j, std::uint32_t i) noexcept {
+        const std::uint32_t matrix = (matrix_register >> 2u) & 7u;
+        const std::uint32_t column = matrix_register & 3u;
+        const bool transpose = side == 1u ? false : (((matrix_register >> 5u) & 1u) != 0u);
+        const std::uint32_t row = side == 1u ? ((matrix_register >> 5u) & 3u)
+                                             : (side == 3u ? ((matrix_register >> 6u) & 1u)
+                                                           : ((matrix_register >> 5u) & 2u));
+        const std::size_t base = static_cast<std::size_t>(matrix * 16u);
+        return transpose
+            ? base + static_cast<std::size_t>(((row + i) & 3u) * 4u + ((column + j) & 3u))
+            : base + static_cast<std::size_t>(((column + j) & 3u) * 4u + ((row + i) & 3u));
+    }
+
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#endif
+    void execute_vfpu_vtfm_slow(std::uint32_t dst_reg, std::uint32_t mat_reg,
+                                std::uint32_t vec_reg, std::uint32_t side,
+                                std::uint32_t in_len) noexcept {
+        float vfpu_matrix[16]{}, vfpu_target_raw[4]{}, vfpu_target[4]{}, vfpu_result[4]{};
+        read_vfpu_matrix(vfpu_matrix, mat_reg, side);
+        read_vfpu_vector(vfpu_target_raw, vec_reg, in_len);
+        for (std::uint32_t i = 0u; i < 4u; ++i)
+            vfpu_target[i] = i < in_len ? vfpu_target_raw[i] : 0.0f;
+        if (side - 1u >= in_len) vfpu_target[side - 1u] = 1.0f;
+        for (std::uint32_t row = 0u; row + 1u < side; ++row) {
+            float sum = 0.0f;
+            for (std::uint32_t column = 0u; column < side; ++column)
+                sum += vfpu_matrix[row * 4u + column] * vfpu_target[column];
+            vfpu_result[row] = sum;
+        }
+        float vfpu_final_row[4]{
+            vfpu_matrix[(side - 1u) * 4u + 0u], vfpu_matrix[(side - 1u) * 4u + 1u],
+            vfpu_matrix[(side - 1u) * 4u + 2u], vfpu_matrix[(side - 1u) * 4u + 3u]};
+        apply_vfpu_source_prefix(vfpu_final_row, 4u, 0u);
+        apply_vfpu_source_prefix(vfpu_target, 4u, 1u);
+        for (std::uint32_t column = 0u; column < 4u; ++column)
+            vfpu_result[side - 1u] += vfpu_final_row[column] * vfpu_target[column];
+        const std::uint32_t dp = vfpu_ctrl[2];
+        const std::uint32_t last_lane = side - 1u;
+        vfpu_ctrl[2] = ((dp & (1u << 8u)) << last_lane) | ((dp & 3u) << (last_lane * 2u));
+        write_vfpu_vector_with_destination_prefix(vfpu_result, dst_reg, side);
+    }
+
+    template <std::uint32_t DstReg, std::uint32_t MatReg, std::uint32_t VecReg,
+              std::uint32_t Side, std::uint32_t InLen>
+    PSPRECOMP_CONTEXT_FORCEINLINE void execute_vfpu_vtfm_ct() noexcept {
+        static_assert(Side >= 1u && Side <= 4u && InLen >= 1u && InLen <= 4u);
+        if (((vfpu_ctrl[0] ^ 0xE4u) | (vfpu_ctrl[1] ^ 0xE4u) | vfpu_ctrl[2]) != 0u) [[unlikely]] {
+            execute_vfpu_vtfm_slow(DstReg, MatReg, VecReg, Side, InLen);
+            return;
+        }
+        float v[4]{0.0f, 0.0f, 0.0f, 0.0f};
+        read_vfpu_vector_ct<VecReg, InLen>(v);
+        if constexpr (Side - 1u >= InLen) v[Side - 1u] = 1.0f;
+        float res[4]{};
+        {
+            float s = vfpu[vfpu_matrix_elem_index(MatReg, Side, 0u, 0u)] * v[0];
+            if constexpr (Side >= 2u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 0u, 1u)] * v[1];
+            if constexpr (Side >= 3u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 0u, 2u)] * v[2];
+            if constexpr (Side >= 4u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 0u, 3u)] * v[3];
+            res[0] = s;
+        }
+        if constexpr (Side >= 2u) {
+            float s = vfpu[vfpu_matrix_elem_index(MatReg, Side, 1u, 0u)] * v[0];
+            s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 1u, 1u)] * v[1];
+            if constexpr (Side >= 3u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 1u, 2u)] * v[2];
+            if constexpr (Side >= 4u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 1u, 3u)] * v[3];
+            res[1] = s;
+        }
+        if constexpr (Side >= 3u) {
+            float s = vfpu[vfpu_matrix_elem_index(MatReg, Side, 2u, 0u)] * v[0];
+            s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 2u, 1u)] * v[1];
+            s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 2u, 2u)] * v[2];
+            if constexpr (Side >= 4u) s += vfpu[vfpu_matrix_elem_index(MatReg, Side, 2u, 3u)] * v[3];
+            res[2] = s;
+        }
+        if constexpr (Side >= 4u) {
+            res[3] = vfpu[vfpu_matrix_elem_index(MatReg, Side, 3u, 0u)] * v[0]
+                   + vfpu[vfpu_matrix_elem_index(MatReg, Side, 3u, 1u)] * v[1]
+                   + vfpu[vfpu_matrix_elem_index(MatReg, Side, 3u, 2u)] * v[2]
+                   + vfpu[vfpu_matrix_elem_index(MatReg, Side, 3u, 3u)] * v[3];
+        }
+        write_vfpu_vector_ct<DstReg, Side>(res);
     }]=] ctx_hdr "${ctx_hdr}")
     string(REPLACE "${ctx_slow_src_anchor}"
         "#if defined(_MSC_VER)\n    __declspec(noinline)\n#elif defined(__GNUC__) || defined(__clang__)\n    __attribute__((noinline))\n#endif\n${ctx_slow_src_anchor}"
         ctx_hdr "${ctx_hdr}")
     string(REPLACE "${ctx_slow_dst_anchor}"
         "#if defined(_MSC_VER)\n    __declspec(noinline)\n#elif defined(__GNUC__) || defined(__clang__)\n    __attribute__((noinline))\n#endif\n${ctx_slow_dst_anchor}"
+        ctx_hdr "${ctx_hdr}")
+    # Work around MSVC 14.50 /arch:AVX2 auto-vectorizer ICE (C1001) on 4-element
+    # conditional-mask loops in execute_vfpu_matrix_init / vmscl / vmmov.
+    string(REPLACE "        for (std::uint32_t column = 0u; column < side; ++column) {\n            if (((destination_prefix >> (8u + column)) & 1u) != 0u) {"
+        "#if defined(_MSC_VER)\n        #pragma loop(no_vector)\n#endif\n        for (std::uint32_t column = 0u; column < side; ++column) {\n            if (((destination_prefix >> (8u + column)) & 1u) != 0u) {"
+        ctx_hdr "${ctx_hdr}")
+    string(REPLACE "        for (std::uint32_t column = 0u; column < side; ++column) {\n            float &value = source[last_row * 4u + column];"
+        "#if defined(_MSC_VER)\n        #pragma loop(no_vector)\n#endif\n        for (std::uint32_t column = 0u; column < side; ++column) {\n            float &value = source[last_row * 4u + column];"
         ctx_hdr "${ctx_hdr}")
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/d76_inc/psprecomp/allegrex_context.hpp" CONTENT "${ctx_hdr}" @ONLY)
 
@@ -1414,6 +1654,34 @@ void report_disc_read_stats() {]=] host "${host}")
                 rt_cpp "${rt_cpp}")
             string(REPLACE "${rt_div2}"
                 "    const std::size_t unit_index = generated_unit_span_ == 4096u\n        ? static_cast<std::size_t>(delta >> 12u)\n        : (generated_unit_span_ == 16384u\n            ? static_cast<std::size_t>(delta >> 14u)\n            : static_cast<std::size_t>(delta / generated_unit_span_));"
+                rt_cpp "${rt_cpp}")
+            # Remove RAII DepthGuard unwind overhead in invoke_chained_call / invoke_chained_unit
+            # and skip SlowHleTimer + trace_hle_call in invoke_import_cached under production fast paths.
+            set(rt_cpp_dg1 "    struct DepthGuard {\n        std::uint32_t &depth;\n        explicit DepthGuard(std::uint32_t &value) : depth(value) { ++depth; }\n        ~DepthGuard() { --depth; }\n    } guard(chain_depth_);\n    if (entry_function != nullptr && shared_aot_mem != nullptr) {\n        entry_function(*this, ctx, 0u, *shared_aot_mem);\n    } else {\n        function(*this, ctx);\n    }")
+            set(rt_cpp_dg2 "    struct DepthGuard {\n        std::uint32_t &depth;\n        explicit DepthGuard(std::uint32_t &value) : depth(value) { ++depth; }\n        ~DepthGuard() { --depth; }\n    } guard(chain_depth_);\n    if (shared_aot_mem != nullptr && generated_unit_entries_[unit_index] != nullptr) {\n        generated_unit_entries_[unit_index](*this, ctx, 0u, *shared_aot_mem);\n    } else {\n        function(*this, ctx);\n    }")
+            set(rt_cpp_hle "    if (hle_histogram_enabled_) ++hle_histogram_[hle_key(library, nid)];\n    trace_hle_call(nids_, library, nid, ctx);")
+            set(rt_cpp_slow "    { const SlowHleTimer slow_timer(nids_, library, nid, ctx.gpr[31]);\n      (*bound)(*this, ctx); }\n    if (!stopped_ && g_post_import_hook != nullptr) g_post_import_hook(*this, ctx);")
+            set(rt_cpp_slow2 "    { const SlowHleTimer slow_timer(nids_, library, nid, ctx.gpr[31]);\n      function_it->second(*this, ctx); }\n    if (!stopped_ && g_post_import_hook != nullptr) g_post_import_hook(*this, ctx);")
+            foreach(needle IN ITEMS "${rt_cpp_dg1}" "${rt_cpp_dg2}" "${rt_cpp_hle}" "${rt_cpp_slow}" "${rt_cpp_slow2}")
+                string(FIND "${rt_cpp}" "${needle}" rcp_pos2)
+                if(rcp_pos2 EQUAL -1)
+                    message(FATAL_ERROR "Cannot find runtime fast-path anchor in runtime.cpp: ${needle}")
+                endif()
+            endforeach()
+            string(REPLACE "${rt_cpp_dg1}"
+                "    ++chain_depth_;\n    if (entry_function != nullptr && shared_aot_mem != nullptr) {\n        entry_function(*this, ctx, 0u, *shared_aot_mem);\n    } else {\n        function(*this, ctx);\n    }\n    --chain_depth_;"
+                rt_cpp "${rt_cpp}")
+            string(REPLACE "${rt_cpp_dg2}"
+                "    ++chain_depth_;\n    if (shared_aot_mem != nullptr && generated_unit_entries_[unit_index] != nullptr) {\n        generated_unit_entries_[unit_index](*this, ctx, 0u, *shared_aot_mem);\n    } else {\n        function(*this, ctx);\n    }\n    --chain_depth_;"
+                rt_cpp "${rt_cpp}")
+            string(REPLACE "${rt_cpp_hle}"
+                "    if (hle_histogram_enabled_) [[unlikely]] ++hle_histogram_[hle_key(library, nid)];\n#if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)\n    trace_hle_call(nids_, library, nid, ctx);\n#endif"
+                rt_cpp "${rt_cpp}")
+            string(REPLACE "${rt_cpp_slow}"
+                "    const std::uint32_t d76_pre_pc = ctx.pc;\n    const std::uint64_t d76_pre_gen = g_runtime_thread_switch_generation_fast;\n#if defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)\n    (*bound)(*this, ctx);\n#else\n    { const SlowHleTimer slow_timer(nids_, library, nid, ctx.gpr[31]);\n      (*bound)(*this, ctx); }\n#endif\n    if (!stopped_ && g_post_import_hook != nullptr) {\n        if (ctx.pc == d76_pre_pc && g_runtime_thread_switch_generation_fast == d76_pre_gen)\n            ctx.pc = ctx.gpr[31];\n        g_post_import_hook(*this, ctx);\n    }"
+                rt_cpp "${rt_cpp}")
+            string(REPLACE "${rt_cpp_slow2}"
+                "    const std::uint32_t d76_pre_pc = ctx.pc;\n    const std::uint64_t d76_pre_gen = g_runtime_thread_switch_generation_fast;\n#if defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)\n    function_it->second(*this, ctx);\n#else\n    { const SlowHleTimer slow_timer(nids_, library, nid, ctx.gpr[31]);\n      function_it->second(*this, ctx); }\n#endif\n    if (!stopped_ && g_post_import_hook != nullptr) {\n        if (ctx.pc == d76_pre_pc && g_runtime_thread_switch_generation_fast == d76_pre_gen)\n            ctx.pc = ctx.gpr[31];\n        g_post_import_hook(*this, ctx);\n    }"
                 rt_cpp "${rt_cpp}")
             set(d76_adapted_rt_cpp "${CMAKE_BINARY_DIR}/driver76_runtime.cpp")
             file(CONFIGURE OUTPUT "${d76_adapted_rt_cpp}" CONTENT "${rt_cpp}" @ONLY)
