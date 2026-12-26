@@ -17,6 +17,7 @@ int d76_controls_overlay_context() noexcept;
 bool d76_controls_overlay_visible() noexcept;
 bool d76_controls_in_combat() noexcept;
 std::uint32_t d76_controls_live_mask() noexcept;
+std::uint8_t d76_active_prompt_style() noexcept;
 bool d76_fps_overlay_toggled() noexcept;
 void d76_perf_snapshot(std::uint64_t &frame_count, double &interval_ms,
                        double &cpu_draw_ms, double &gpu_ms,
@@ -227,6 +228,58 @@ const d76::KeyBindings &d76_ov_keys() {
     return kb;
 }
 
+const d76::GamepadBindings &d76_ov_pad_bindings() {
+    static const d76::GamepadBindings gp = []() {
+        const auto &cfg = vcs::vcs_configuration();
+        d76::GamepadBindings b = d76::default_gamepad_bindings(cfg.controls.modern_control_scheme);
+        if (cfg.initialized && !cfg.source_path.empty()) {
+            d76::load_gamepad_section(cfg.source_path, b);
+        }
+        return b;
+    }();
+    return gp;
+}
+
+std::string d76_ov_pad_label(d76::PadButton btn, bool sony) {
+    switch (btn) {
+    case d76::PadButton::A:         return sony ? "\x01" : "A";
+    case d76::PadButton::B:         return sony ? "\x02" : "B";
+    case d76::PadButton::X:         return sony ? "\x03" : "X";
+    case d76::PadButton::Y:         return sony ? "\x04" : "Y";
+    case d76::PadButton::LB:        return sony ? "L1" : "LB";
+    case d76::PadButton::RB:        return sony ? "R1" : "RB";
+    case d76::PadButton::LT:        return sony ? "L2" : "LT";
+    case d76::PadButton::RT:        return sony ? "R2" : "RT";
+    case d76::PadButton::LS:        return sony ? "L3" : "LS";
+    case d76::PadButton::RS:        return sony ? "R3" : "RS";
+    case d76::PadButton::Back:      return sony ? "SEL" : "BACK";
+    case d76::PadButton::Start:     return "START";
+    case d76::PadButton::DpadUp:    return "D-UP";
+    case d76::PadButton::DpadDown:  return "D-DN";
+    case d76::PadButton::DpadLeft:  return "D-LT";
+    case d76::PadButton::DpadRight: return "D-RT";
+    default:                        return "-";
+    }
+}
+
+std::uint32_t d76_ov_pad_color(d76::PadButton btn, bool sony, std::uint32_t fallback_col) noexcept {
+    constexpr std::uint32_t cPsX = d76_rgba(100, 185, 255, 255);
+    constexpr std::uint32_t cPsO = d76_rgba(255, 105, 105, 255);
+    constexpr std::uint32_t cPsS = d76_rgba(255, 130, 205, 255);
+    constexpr std::uint32_t cPsT = d76_rgba(90,  230, 145, 255);
+    constexpr std::uint32_t cXbA = d76_rgba(95,  225, 110, 255);
+    constexpr std::uint32_t cXbB = d76_rgba(255, 95,  95,  255);
+    constexpr std::uint32_t cXbX = d76_rgba(95,  175, 255, 255);
+    constexpr std::uint32_t cXbY = d76_rgba(255, 215, 75,  255);
+    switch (btn) {
+    case d76::PadButton::A: return sony ? cPsX : cXbA;
+    case d76::PadButton::B: return sony ? cPsO : cXbB;
+    case d76::PadButton::X: return sony ? cPsS : cXbX;
+    case d76::PadButton::Y: return sony ? cPsT : cXbY;
+    default:                return fallback_col;
+    }
+}
+
 int d76_ov_lang() noexcept {
     // 0 = en, 1 = es, 2 = fr, 3 = de, 4 = it
     static const int lang = []() {
@@ -246,24 +299,29 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
 
     const int ctx = vcs::d76_controls_overlay_context();
     const int lang = d76_ov_lang();
+    const std::uint8_t prompt_style = vcs::d76_active_prompt_style(); // 0=KBM, 1=Xbox/non-Sony, 2=PlayStation/Sony
+    const bool using_pad = (prompt_style != 0u);
+    const bool is_sony = (prompt_style == 2u);
     const auto &kb = d76_ov_keys();
+    const auto &gp = d76_ov_pad_bindings();
+    const bool modern_pad = vcs::vcs_configuration().controls.modern_control_scheme;
 
-    const std::string kFwd  = d76_ov_short_key(kb[d76::KeyAction::MoveForward]);
-    const std::string kBack = d76_ov_short_key(kb[d76::KeyAction::MoveBack]);
+    const std::string kFwd  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Accelerate], is_sony) : d76_ov_short_key(kb[d76::KeyAction::MoveForward]);
+    const std::string kBack = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Brake], is_sony)      : d76_ov_short_key(kb[d76::KeyAction::MoveBack]);
     const std::string kLeft = d76_ov_short_key(kb[d76::KeyAction::MoveLeft]);
     const std::string kRgt  = d76_ov_short_key(kb[d76::KeyAction::MoveRight]);
-    const std::string kHb   = d76_ov_short_key(kb[d76::KeyAction::Handbrake]);
-    const std::string kHorn = d76_ov_short_key(kb[d76::KeyAction::Horn]);
-    const std::string kCar  = d76_ov_short_key(kb[d76::KeyAction::EnterExit]);
-    const std::string kLook = d76_ov_short_key(kb[d76::KeyAction::LookBack]);
-    const std::string kFire = d76_ov_short_key(kb[d76::KeyAction::Fire]);
-    const std::string kAim  = d76_ov_short_key(kb[d76::KeyAction::Aim]);
-    const std::string kRel  = d76_ov_short_key(kb[d76::KeyAction::Reload]);
-    const std::string kThr  = d76_ov_short_key(kb[d76::KeyAction::ThrillCam]);
-    const std::string kPrev = d76_ov_short_key(kb[d76::KeyAction::PrevTarget]);
-    const std::string kNext = d76_ov_short_key(kb[d76::KeyAction::SwapWeapon]);
-    const std::string kMap  = d76_ov_short_key(kb[d76::KeyAction::Map]);
-    const std::string kPau  = d76_ov_short_key(kb[d76::KeyAction::Pause]);
+    const std::string kHb   = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Handbrake], is_sony)  : d76_ov_short_key(kb[d76::KeyAction::Handbrake]);
+    const std::string kHorn = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Horn], is_sony)       : d76_ov_short_key(kb[d76::KeyAction::Horn]);
+    const std::string kCar  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::EnterExit], is_sony)  : d76_ov_short_key(kb[d76::KeyAction::EnterExit]);
+    const std::string kLook = using_pad ? d76_ov_pad_label(gp[d76::PadAction::LookBack], is_sony)   : d76_ov_short_key(kb[d76::KeyAction::LookBack]);
+    const std::string kFire = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Fire], is_sony)       : d76_ov_short_key(kb[d76::KeyAction::Fire]);
+    const std::string kAim  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Aim], is_sony)        : d76_ov_short_key(kb[d76::KeyAction::Aim]);
+    const std::string kRel  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Reload], is_sony)     : d76_ov_short_key(kb[d76::KeyAction::Reload]);
+    const std::string kThr  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::ThrillCam], is_sony)  : d76_ov_short_key(kb[d76::KeyAction::ThrillCam]);
+    const std::string kPrev = using_pad ? d76_ov_pad_label(gp[d76::PadAction::PrevTarget], is_sony) : d76_ov_short_key(kb[d76::KeyAction::PrevTarget]);
+    const std::string kNext = using_pad ? d76_ov_pad_label(gp[d76::PadAction::SwapWeapon], is_sony) : d76_ov_short_key(kb[d76::KeyAction::SwapWeapon]);
+    const std::string kMap  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Map], is_sony)        : d76_ov_short_key(kb[d76::KeyAction::Map]);
+    const std::string kPau  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Pause], is_sony)      : d76_ov_short_key(kb[d76::KeyAction::Pause]);
 
     constexpr std::uint32_t cCross = d76_rgba(100, 185, 255, 255); // PlayStation Blue
     constexpr std::uint32_t cCirc  = d76_rgba(255, 105, 105, 255); // PlayStation Coral Red
@@ -277,8 +335,10 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
 
     const bool in_combat = vcs::d76_controls_in_combat();
     const std::uint32_t live_mask = vcs::d76_controls_live_mask();
-    auto key_col = [&](std::uint32_t bit) noexcept {
-        return (live_mask & bit) != 0u ? cAct : cKey;
+    auto key_col = [&](std::uint32_t bit, d76::PadAction act = d76::PadAction::Count) noexcept {
+        if ((live_mask & bit) != 0u) return cAct;
+        if (using_pad && act != d76::PadAction::Count) return d76_ov_pad_color(gp[act], is_sony, cKey);
+        return cKey;
     };
 
     static thread_local std::vector<vcs::GeGpuVertex> bg_verts;
@@ -292,37 +352,53 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
 
     if (ctx == 0 || ctx == 3) {
         // ---- MENUS & LOAD/SAVE PROFILE SCREEN ----
-        // Top-right corner: direct PSP icon -> PC key translator.
-        std::vector<std::vector<D76OvSpan>> legend{
-            {
-                {"\x01", cCross}, {"=ENTER ", cKey},
-                {"\x02", cCirc},  {"=BKSP ", cKey},
-                {"\x03", cSq},    {"=" + kRel + " ", cKey},
-                {"\x04", cTri},   {"=" + kCar, cKey},
-            }
-        };
-        d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+        const d76::PadButton mOkBtn = (modern_pad && gp[d76::PadAction::Accelerate] == d76::PadButton::RT)
+            ? d76::PadButton::A : gp[d76::PadAction::Accelerate];
+        const d76::PadButton mPrBtn = (modern_pad && gp[d76::PadAction::Brake] == d76::PadButton::LT)
+            ? d76::PadButton::X : gp[d76::PadAction::Brake];
+        const std::string mOk  = using_pad ? d76_ov_pad_label(mOkBtn, is_sony) : "ENTER";
+        const std::string mBk  = using_pad ? d76_ov_pad_label(gp[d76::PadAction::Handbrake], is_sony) : "BKSP";
+        const std::string mPr  = using_pad ? d76_ov_pad_label(mPrBtn, is_sony) : kRel;
+        const std::string mOpt = using_pad ? kCar : kCar;
+        const std::uint32_t cMOk = using_pad ? d76_ov_pad_color(mOkBtn, is_sony, cKey) : cKey;
+        const std::uint32_t cMBk = using_pad ? d76_ov_pad_color(gp[d76::PadAction::Handbrake], is_sony, cKey) : cKey;
+        const std::uint32_t cMPr = using_pad ? d76_ov_pad_color(mPrBtn, is_sony, cKey) : cKey;
+        const std::uint32_t cMOp = using_pad ? d76_ov_pad_color(gp[d76::PadAction::EnterExit], is_sony, cKey) : cKey;
+
+        // Top-right corner: direct PSP icon -> active device translator (hidden on Sony 1:1 native).
+        if (!is_sony) {
+            std::vector<std::vector<D76OvSpan>> legend{
+                {
+                    {"\x01", cCross}, {"=" + mOk + " ", cMOk},
+                    {"\x02", cCirc},  {"=" + mBk + " ", cMBk},
+                    {"\x03", cSq},    {"=" + mPr + " ", cMPr},
+                    {"\x04", cTri},   {"=" + mOpt, cMOp},
+                }
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+        }
 
         // Top-left corner: Confirm / Back / Profile Load-Create actions.
         const char *l_ok  = (lang == 1) ? " ACEPTAR/CARGAR" : (lang == 2) ? " VALIDER/CHARGER" : (lang == 3) ? " OK/LADEN" : (lang == 4) ? " CONFERMA/CARICA" : " CONFIRM/LOAD";
         const char *l_bk  = (lang == 1) ? " ATRAS/CANCELAR" : (lang == 2) ? " RETOUR/ANNULER"  : (lang == 3) ? " ZURUCK"   : (lang == 4) ? " INDIETRO"        : " BACK/CANCEL";
         const char *l_pr  = (lang == 1) ? " PERFIL/GUARDAR" : (lang == 2) ? " PROFIL/SAUV."    : (lang == 3) ? " PROFIL"   : (lang == 4) ? " PROFILO/SALVA"   : " PROFILE/SAVE";
-        const char *l_nav = (lang == 1) ? "FLECHAS"         : (lang == 2) ? "FLECHES"          : (lang == 3) ? "PFEILE"    : (lang == 4) ? "FRECCE"           : "ARROWS";
+        const char *l_nav = using_pad ? "D-PAD"
+            : ((lang == 1) ? "FLECHAS" : (lang == 2) ? "FLECHES" : (lang == 3) ? "PFEILE" : (lang == 4) ? "FRECCE" : "ARROWS");
         const char *l_mv  = (lang == 1) ? " MOVER "         : (lang == 2) ? " BOUGER "         : (lang == 3) ? " WAHLEN "  : (lang == 4) ? " MUOVI "          : " MOVE ";
         const char *l_opt = (lang == 1) ? " OPCIONES"       : (lang == 2) ? " OPTIONS"         : (lang == 3) ? " OPTIONEN" : (lang == 4) ? " OPZIONI"         : " OPTIONS";
         const char *l_sk  = (lang == 1) ? " SALTAR  "       : (lang == 2) ? " PASSER  "        : (lang == 3) ? " WEITER  " : (lang == 4) ? " SALTA  "         : " SKIP  ";
         const char *l_hd  = (lang == 1) ? " OCULTAR"        : (lang == 2) ? " MASQUER"         : (lang == 3) ? " AUSBL."   : (lang == 4) ? " NASCONDI"        : " HIDE";
 
         std::vector<std::vector<D76OvSpan>> tl{
-            {{"\x01", cCross}, {" ENTER", cKey}, {l_ok, cTxt}},
-            {{"\x02", cCirc},  {" BKSP",  cKey}, {l_bk, cTxt}},
-            {{"\x03", cSq},    {" " + kRel, cKey}, {l_pr, cTxt}},
+            {is_sony ? D76OvSpan{mOk, cMOk} : D76OvSpan{"\x01", cCross}, is_sony ? D76OvSpan{"", cMOk} : D76OvSpan{" " + mOk, cMOk}, {l_ok, cTxt}},
+            {is_sony ? D76OvSpan{mBk, cMBk} : D76OvSpan{"\x02", cCirc},  is_sony ? D76OvSpan{"", cMBk} : D76OvSpan{" " + mBk, cMBk}, {l_bk, cTxt}},
+            {is_sony ? D76OvSpan{mPr, cMPr} : D76OvSpan{"\x03", cSq},    is_sony ? D76OvSpan{"", cMPr} : D76OvSpan{" " + mPr, cMPr}, {l_pr, cTxt}},
         };
         const float tl_y = vcs::d76_fps_overlay_visible() ? 68.0f : 4.0f;
         d76_ov_draw_box(bg_verts, fg_verts, tl, 4.0f, tl_y, sc, false, false);
 
         std::vector<std::vector<D76OvSpan>> br{
-            {{l_nav, cKey}, {l_mv, cTxt}, {"\x04", cTri}, {" " + kCar, cKey}, {l_opt, cTxt}},
+            {{l_nav, cKey}, {l_mv, cTxt}, is_sony ? D76OvSpan{mOpt, cMOp} : D76OvSpan{"\x04", cTri}, is_sony ? D76OvSpan{"", cMOp} : D76OvSpan{" " + mOpt, cMOp}, {l_opt, cTxt}},
             {{kPau, cKey}, {l_sk, cTxt}, {"F1/F2", cDim}, {l_hd, cDim}},
         };
         d76_ov_draw_box(bg_verts, fg_verts, br, 476.0f, 255.0f, sc, true, false);
@@ -332,7 +408,8 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         const char *l_str = (lang == 1) ? " GIRAR "     : (lang == 2) ? " VIRER "     : (lang == 3) ? " LENKEN "     : (lang == 4) ? " STERZA "    : " STEER ";
         const char *l_hb  = (lang == 1) ? " F.MANO "    : (lang == 2) ? " FREIN M. "  : (lang == 3) ? " HANDBR. "    : (lang == 4) ? " F.MANO "    : " HANDBR. ";
         const char *l_hrn = (lang == 1) ? " CLAXON"     : (lang == 2) ? " KLAXON"     : (lang == 3) ? " HUPE"        : (lang == 4) ? " CLACSON"    : " HORN";
-        const char *l_cam = (lang == 1) ? "RATON"       : (lang == 2) ? "SOURIS"      : (lang == 3) ? "MAUS"         : (lang == 4) ? "MOUSE"       : "MOUSE";
+        const char *l_cam = using_pad ? (is_sony ? "R-STK" : "RS")
+            : ((lang == 1) ? "RATON" : (lang == 2) ? "SOURIS" : (lang == 3) ? "MAUS" : (lang == 4) ? "MOUSE" : "MOUSE");
         const char *l_cm2 = (lang == 1) ? " CAM "       : (lang == 2) ? " CAM "       : (lang == 3) ? " KAM "        : (lang == 4) ? " CAM "       : " CAM ";
         const char *l_ex  = (lang == 1) ? " SALIR "     : (lang == 2) ? " SORTIR "    : (lang == 3) ? " AUSST. "     : (lang == 4) ? " ESCI "      : " EXIT ";
         const char *l_bk  = (lang == 1) ? " ATRAS "     : (lang == 2) ? " ARR. "      : (lang == 3) ? " RUCK "       : (lang == 4) ? " DIETRO "    : " BACK ";
@@ -343,60 +420,64 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         const char *l_rel = (lang == 1) ? " RECARGA "   : (lang == 2) ? " RECH. "     : (lang == 3) ? " NACHL. "     : (lang == 4) ? " RICAR. "    : " RELOAD ";
         const char *l_wpn = (lang == 1) ? " ARMA "      : (lang == 2) ? " ARME "      : (lang == 3) ? " WAFFE "      : (lang == 4) ? " ARMA "      : " WEAPON ";
         const char *l_drv = (lang == 1) ? " CONDUCIR "  : (lang == 2) ? " CONDUIRE "  : (lang == 3) ? " FAHREN "     : (lang == 4) ? " GUIDA "     : " DRIVE ";
+        const std::string steer_lbl = using_pad ? (is_sony ? "L-STK" : "LS") : (kLeft + "/" + kRgt);
+        const std::string drv_lbl   = using_pad ? (is_sony ? "L-STK" : "LS") : (kFwd + kLeft + kBack + kRgt);
 
         if (in_combat) {
             std::vector<std::vector<D76OvSpan>> legend{
                 {
                     {"DRIVE-BY  ", cCmb},
-                    {"R", cDim},    {"=" + kFire + " ", key_col(1u << 3u)},
-                    {"L", cDim},    {"=" + kAim + " ", key_col(1u << 4u)},
-                    {"\x04", cTri}, {"=" + kCar, key_col(1u << 6u)},
+                    {"R", cDim},    {"=" + kFire + " ", key_col(1u << 3u, d76::PadAction::Fire)},
+                    {"L", cDim},    {"=" + kAim + " ", key_col(1u << 4u, d76::PadAction::Aim)},
+                    {"\x04", cTri}, {"=" + kCar, key_col(1u << 6u, d76::PadAction::EnterExit)},
                 }
             };
             d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
 
             std::vector<std::vector<D76OvSpan>> bc{
                 {
-                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
-                    {kAim, key_col(1u << 4u)},    {l_lk, cTxt},
-                    {kPrev + "/WHL", cKey},       {l_tg, cTxt},
-                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
+                    {kFire, key_col(1u << 3u, d76::PadAction::Fire)},    {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u, d76::PadAction::Aim)},      {l_lk, cTxt},
+                    {using_pad ? kPrev : (kPrev + "/WHL"), cKey},        {l_tg, cTxt},
+                    {kRel, key_col(1u << 5u, d76::PadAction::Reload)},   {l_rel, cTxt},
                 },
                 {
-                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_drv, cTxt},
-                    {kNext, cKey},                {l_wpn, cTxt},
-                    {kCar, key_col(1u << 6u)},    {l_ex, cTxt},
+                    {drv_lbl, key_col((1u << 0u) | (1u << 1u))},         {l_drv, cTxt},
+                    {kNext, cKey},                                       {l_wpn, cTxt},
+                    {kCar, key_col(1u << 6u, d76::PadAction::EnterExit)},{l_ex, cTxt},
                     {"F1/F2", cDim},
                 },
             };
             d76_ov_draw_box(bg_verts, fg_verts, bc, 260.0f, 256.0f, 0.50f, false, true);
         } else {
-            std::vector<std::vector<D76OvSpan>> legend{
-                {
-                    {"\x01", cCross}, {"=" + kFwd + " ", key_col(1u << 0u)},
-                    {"\x03", cSq},    {"=" + kBack + " ", key_col(1u << 1u)},
-                    {"\x02", cCirc},  {"=" + kHb + " ", key_col(1u << 2u)},
-                    {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u)},
-                }
-            };
-            d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+            if (!is_sony || modern_pad) {
+                std::vector<std::vector<D76OvSpan>> legend{
+                    {
+                        {"\x01", cCross}, {"=" + kFwd + " ", key_col(1u << 0u, d76::PadAction::Accelerate)},
+                        {"\x03", cSq},    {"=" + kBack + " ", key_col(1u << 1u, d76::PadAction::Brake)},
+                        {"\x02", cCirc},  {"=" + kHb + " ", key_col(1u << 2u, d76::PadAction::Handbrake)},
+                        {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u, d76::PadAction::EnterExit)},
+                    }
+                };
+                d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+            }
 
             const bool accel_now = (live_mask & (1u << 0u)) != 0u;
             std::vector<std::vector<D76OvSpan>> bc{
                 {
-                    {kFwd + "/" + kBack, key_col((1u << 0u) | (1u << 1u))}, {l_gas, cTxt},
-                    {kLeft + "/" + kRgt, cKey},                              {l_str, cTxt},
-                    {kHb, key_col(1u << 2u)},                                {l_hb, cTxt},
-                    {kFire, key_col(1u << 3u)},                              {l_fr, cTxt},
-                    {accel_now ? (kFwd + "X2") : kHorn, accel_now ? cAct : key_col(1u << 7u)},
+                    {kFwd + "/" + kBack, key_col((1u << 0u) | (1u << 1u), d76::PadAction::Accelerate)}, {l_gas, cTxt},
+                    {steer_lbl, cKey},                                                                   {l_str, cTxt},
+                    {kHb, key_col(1u << 2u, d76::PadAction::Handbrake)},                                 {l_hb, cTxt},
+                    {kFire, key_col(1u << 3u, d76::PadAction::Fire)},                                    {l_fr, cTxt},
+                    {accel_now ? (kFwd + "X2") : kHorn, accel_now ? cAct : key_col(1u << 7u, d76::PadAction::Horn)},
                     {accel_now ? " NITRO" : l_hrn, accel_now ? cAct : cTxt},
                 },
                 {
-                    {l_cam, cKey},             {l_cm2, cTxt},
-                    {kCar, key_col(1u << 6u)}, {l_ex, cTxt},
-                    {kLook, cKey},             {l_bk, cTxt},
-                    {kThr, cKey},              {" THRILL ", cTxt},
-                    {kMap, cKey},              {l_map, cTxt},
+                    {l_cam, cKey},                                        {l_cm2, cTxt},
+                    {kCar, key_col(1u << 6u, d76::PadAction::EnterExit)}, {l_ex, cTxt},
+                    {kLook, cKey},                                        {l_bk, cTxt},
+                    {kThr, cKey},                                         {" THRILL ", cTxt},
+                    {kMap, cKey},                                         {l_map, cTxt},
                     {"F1/F2", cDim},
                 },
             };
@@ -405,7 +486,8 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
     } else {
         // ---- ON FOOT (DYNAMIC: EXPLORATION vs COMBAT) ----
         const char *l_mv  = (lang == 1) ? " MOVER "    : (lang == 2) ? " BOUGER "   : (lang == 3) ? " BEWEGEN " : (lang == 4) ? " MUOVI "   : " MOVE ";
-        const char *l_cam = (lang == 1) ? "RATON"      : (lang == 2) ? "SOURIS"     : (lang == 3) ? "MAUS"      : (lang == 4) ? "MOUSE"     : "MOUSE";
+        const char *l_cam = using_pad ? (is_sony ? "R-STK" : "RS")
+            : ((lang == 1) ? "RATON" : (lang == 2) ? "SOURIS" : (lang == 3) ? "MAUS" : (lang == 4) ? "MOUSE" : "MOUSE");
         const char *l_cm2 = (lang == 1) ? " CAM "      : (lang == 2) ? " CAM "      : (lang == 3) ? " KAM "     : (lang == 4) ? " CAM "     : " CAM ";
         const char *l_fr  = (lang == 1) ? " DISPARO "  : (lang == 2) ? " TIRER "    : (lang == 3) ? " FEUER "   : (lang == 4) ? " SPARA "   : " FIRE ";
         const char *l_am  = (lang == 1) ? " APUNTAR"   : (lang == 2) ? " VISER"     : (lang == 3) ? " ZIELEN"   : (lang == 4) ? " MIRA"     : " AIM";
@@ -414,31 +496,34 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         const char *l_rel = (lang == 1) ? " RECARGA "  : (lang == 2) ? " RECH. "    : (lang == 3) ? " NACHL. "  : (lang == 4) ? " RICAR. "  : " RELOAD ";
         const char *l_wpn = (lang == 1) ? " ARMA "     : (lang == 2) ? " ARME "     : (lang == 3) ? " WAFFE "   : (lang == 4) ? " ARMA "    : " WEAPON ";
         const char *l_map = (lang == 1) ? " MAPA "     : (lang == 2) ? " CARTE "    : (lang == 3) ? " KARTE "   : (lang == 4) ? " MAPPA "   : " MAP ";
+        const std::string mv_lbl = using_pad ? (is_sony ? "L-STK" : "LS") : (kFwd + kLeft + kBack + kRgt);
 
-        std::vector<std::vector<D76OvSpan>> legend{
-            {
-                {in_combat ? "COMBAT  " : "", cCmb},
-                {"L", cDim},      {"=" + kAim + " ", key_col(1u << 4u)},
-                {"R", cDim},      {"=" + kFire + " ", key_col(1u << 3u)},
-                {"\x03", cSq},    {"=" + kRel + " ", key_col(1u << 5u)},
-                {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u)},
-            }
-        };
-        d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+        if (!is_sony || in_combat) {
+            std::vector<std::vector<D76OvSpan>> legend{
+                {
+                    {in_combat ? "COMBAT  " : "", cCmb},
+                    {"L", cDim},      {"=" + kAim + " ", key_col(1u << 4u, d76::PadAction::Aim)},
+                    {"R", cDim},      {"=" + kFire + " ", key_col(1u << 3u, d76::PadAction::Fire)},
+                    {"\x03", cSq},    {"=" + kRel + " ", key_col(1u << 5u, d76::PadAction::Reload)},
+                    {"\x04", cTri},   {"=" + kCar, key_col(1u << 6u, d76::PadAction::EnterExit)},
+                }
+            };
+            d76_ov_draw_box(bg_verts, fg_verts, legend, 476.0f, 4.0f, sc, true, false);
+        }
 
         if (in_combat) {
             std::vector<std::vector<D76OvSpan>> bc{
                 {
-                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
-                    {kAim, key_col(1u << 4u)},    {l_am, cTxt},
+                    {kFire, key_col(1u << 3u, d76::PadAction::Fire)},     {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u, d76::PadAction::Aim)},       {l_am, cTxt},
                     {" ", cTxt},
-                    {kPrev + "/WHL", cKey},       {l_tg, cTxt},
-                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
+                    {using_pad ? kPrev : (kPrev + "/WHL"), cKey},         {l_tg, cTxt},
+                    {kRel, key_col(1u << 5u, d76::PadAction::Reload)},    {l_rel, cTxt},
                 },
                 {
-                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_mv, cTxt},
-                    {l_cam, cKey},                {l_cm2, cTxt},
-                    {kNext, cKey},                {l_wpn, cTxt},
+                    {mv_lbl, key_col((1u << 0u) | (1u << 1u))},           {l_mv, cTxt},
+                    {l_cam, cKey},                                        {l_cm2, cTxt},
+                    {kNext, cKey},                                        {l_wpn, cTxt},
                     {"F1/F2", cDim},
                 },
             };
@@ -446,16 +531,16 @@ void d76_render_controls_overlay(const vcs::GeGpuDrawDescriptor &base_draw) noex
         } else {
             std::vector<std::vector<D76OvSpan>> bc{
                 {
-                    {kFwd + kLeft + kBack + kRgt, key_col((1u << 0u) | (1u << 1u))}, {l_mv, cTxt},
-                    {l_cam, cKey},                {l_cm2, cTxt},
-                    {kFire, key_col(1u << 3u)},   {l_fr, cTxt},
-                    {kAim, key_col(1u << 4u)},    {l_am, cTxt},
+                    {mv_lbl, key_col((1u << 0u) | (1u << 1u))},           {l_mv, cTxt},
+                    {l_cam, cKey},                                        {l_cm2, cTxt},
+                    {kFire, key_col(1u << 3u, d76::PadAction::Fire)},     {l_fr, cTxt},
+                    {kAim, key_col(1u << 4u, d76::PadAction::Aim)},       {l_am, cTxt},
                 },
                 {
-                    {kCar, key_col(1u << 6u)},    {l_car, cTxt},
-                    {kRel, key_col(1u << 5u)},    {l_rel, cTxt},
-                    {kPrev + "/" + kNext, cKey},  {l_wpn, cTxt},
-                    {kMap, cKey},                 {l_map, cTxt},
+                    {kCar, key_col(1u << 6u, d76::PadAction::EnterExit)}, {l_car, cTxt},
+                    {kRel, key_col(1u << 5u, d76::PadAction::Reload)},    {l_rel, cTxt},
+                    {kPrev + "/" + kNext, cKey},                          {l_wpn, cTxt},
+                    {kMap, cKey},                                         {l_map, cTxt},
                     {"F1/F2", cDim},
                 },
             };

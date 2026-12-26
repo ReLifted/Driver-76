@@ -31,4 +31,4 @@ add_executable(launcher_tests
     save_slots.cpp
 )
 target_compile_definitions(launcher_tests PRIVATE UNICODE _UNICODE)
-target_link_libraries(launcher_tests PRIVATE bcrypt)
+target_link_libraries(launcher_tests PRIVATE bcrypt gdi32 user32)

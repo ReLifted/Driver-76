@@ -438,7 +438,7 @@ function(driver76_apply_ge_fixes sources_var)
         endif()
     endforeach()
     string(REPLACE "${tex_struct_anchor}"
-        "    std::size_t resident_bytes{};\n    std::vector<std::byte> rgba8;\n};"
+        "    std::size_t resident_bytes{};\n    bool is_d76_prompt_atlas{};\n    std::vector<std::byte> rgba8;\n};"
         dx12_src "${dx12_src}")
     string(REPLACE "${tex_evict1_anchor}"
         "        s.texture_cache_bytes -= std::min<std::uint64_t>(s.texture_cache_bytes, found->second.resident_bytes);"
@@ -840,8 +840,97 @@ bool ge_gpu_backend_accumulate_hardware_packed_0115(]=] dx12_src "${dx12_src}")
         "bool ge_gpu_backend_accumulate_hardware_packed_d76(const GeGpuDrawDescriptor &, const GeGpuHardwareTransform &, std::uint32_t, std::span<const std::byte>, std::uint32_t, std::span<const std::uint32_t>) noexcept { return false; }\n${p2_stub_anchor}"
         dx12_src "${dx12_src}")
 
+    # Dynamic on-screen button prompt atlas replacement (Keyboard+Mouse / Xbox / PlayStation).
+    get_filename_component(d76_src_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src" ABSOLUTE)
+    set(bp_inc_anchor "#include \"vcs_config.hpp\"")
+    set(bp_state_anchor "    std::vector<std::uint64_t> pending_texture_keys;")
+    set(bp_upload_anchor "    D3D12_RESOURCE_DESC desc{};\n    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;\n    desc.Width = base_width;\n    desc.Height = base_height;")
+    set(bp_emplace_anchor "    s.pending_texture_keys.push_back(key);\n    s.textures.emplace(key, std::move(texture));")
+    set(bp_finish_anchor "    record_pending_texture_uploads(s, frame);")
+    set(bp_reset_anchor "    s.textures.clear();\n    s.pending_texture_keys.clear();")
+    foreach(needle IN ITEMS "${bp_inc_anchor}" "${bp_state_anchor}" "${bp_upload_anchor}" "${bp_emplace_anchor}" "${bp_finish_anchor}" "${bp_reset_anchor}")
+        string(FIND "${dx12_src}" "${needle}" pos)
+        if(pos EQUAL -1)
+            message(FATAL_ERROR "Cannot find button prompt atlas anchor in ge_gpu_backend_dx12.cpp: ${needle}")
+        endif()
+    endforeach()
+    string(REPLACE "${bp_inc_anchor}"
+        "${bp_inc_anchor}\n#include \"${d76_src_dir}/button_prompts.hpp\"\nnamespace vcs {\nint d76_controls_overlay_context() noexcept;\nstd::uint8_t d76_active_prompt_style() noexcept;\nstd::uint32_t d76_prompt_device_generation() noexcept;\n}\nnamespace {\nconst d76::KeyBindings &d76_dx12_key_bindings() {\n    static const d76::KeyBindings kb = []() {\n        d76::KeyBindings b = d76::default_key_bindings();\n        const auto &cfg = vcs::vcs_configuration();\n        if (cfg.initialized && !cfg.source_path.empty()) d76::load_keyboard_section(cfg.source_path, b);\n        else if (cfg.initialized && !cfg.executable_directory.empty()) d76::load_keyboard_section(cfg.executable_directory / \"PSPNative.ini\", b);\n        return b;\n    }();\n    return kb;\n}\nconst d76::GamepadBindings &d76_dx12_gamepad_bindings() {\n    static const d76::GamepadBindings gp = []() {\n        const auto &cfg = vcs::vcs_configuration();\n        d76::GamepadBindings b = d76::default_gamepad_bindings(cfg.controls.modern_control_scheme);\n        if (cfg.initialized && !cfg.source_path.empty()) d76::load_gamepad_section(cfg.source_path, b);\n        else if (cfg.initialized && !cfg.executable_directory.empty()) d76::load_gamepad_section(cfg.executable_directory / \"PSPNative.ini\", b);\n        return b;\n    }();\n    return gp;\n}\nstd::uint32_t d76_prompt_atlas_generation() noexcept {\n    const std::uint8_t style = vcs::d76_active_prompt_style();\n    const int raw_ctx = vcs::d76_controls_overlay_context();\n    const std::uint32_t ctx_bucket = (raw_ctx == 0 || raw_ctx == 3) ? 0u : (raw_ctx == 2 ? 2u : 1u);\n    const std::uint32_t ctx_bits = (style == 0u || (style == 1u && vcs::vcs_configuration().controls.modern_control_scheme)) ? ctx_bucket : 0u;\n    return (vcs::d76_prompt_device_generation() * 131u) ^ (static_cast<std::uint32_t>(style) << 20u) ^ (ctx_bits << 24u);\n}\nstd::vector<std::byte> d76_build_active_prompt_atlas(const std::vector<std::byte> &orig, std::uint32_t &out_w, std::uint32_t &out_h) {\n    const std::uint8_t style = vcs::d76_active_prompt_style();\n    if (style >= 2u) {\n        out_w = d76::kPromptAtlasOrigWidth;\n        out_h = d76::kPromptAtlasOrigHeight;\n        return orig;\n    }\n    out_w = d76::kPromptAtlasHiWidth;\n    out_h = d76::kPromptAtlasHiHeight;\n    return d76::build_prompt_atlas_rgba8(\n        orig, static_cast<d76::PromptDevice>(style), vcs::d76_controls_overlay_context(),\n        d76_dx12_key_bindings(), d76_dx12_gamepad_bindings(),\n        vcs::vcs_configuration().controls.modern_control_scheme);\n}\n}"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bp_state_anchor}"
+        "${bp_state_anchor}\n    std::uint64_t d76_prompt_atlas_key{};\n    std::uint32_t d76_prompt_atlas_gen{};\n    std::vector<std::byte> d76_prompt_orig_rgba;"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bp_upload_anchor}"
+        "    bool d76_is_prompt_atlas = false;\n    if (base_width == d76::kPromptAtlasOrigWidth && base_height == d76::kPromptAtlasOrigHeight &&\n        mip_levels == 1u && checksum == d76::kPromptAtlasWord64Hash) {\n        d76_is_prompt_atlas = true;\n        s.d76_prompt_orig_rgba = packed;\n        s.d76_prompt_atlas_key = key;\n        s.d76_prompt_atlas_gen = d76_prompt_atlas_generation();\n        std::uint32_t rw = base_width, rh = base_height;\n        packed = d76_build_active_prompt_atlas(s.d76_prompt_orig_rgba, rw, rh);\n        base_width = rw;\n        base_height = rh;\n        expected = packed.size();\n    }\n${bp_upload_anchor}"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bp_emplace_anchor}"
+        "    texture.is_d76_prompt_atlas = d76_is_prompt_atlas;\n${bp_emplace_anchor}"
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bp_finish_anchor}" [=[    if (s.d76_prompt_atlas_key != 0u && !s.d76_prompt_orig_rgba.empty()) {
+        const std::uint32_t cur_gen = d76_prompt_atlas_generation();
+        if (cur_gen != s.d76_prompt_atlas_gen) {
+            s.d76_prompt_atlas_gen = cur_gen;
+            auto found = s.textures.find(s.d76_prompt_atlas_key);
+            if (found != s.textures.end() && found->second.is_d76_prompt_atlas) {
+                Dx12Texture &tex = found->second;
+                std::uint32_t rw = d76::kPromptAtlasOrigWidth;
+                std::uint32_t rh = d76::kPromptAtlasOrigHeight;
+                std::vector<std::byte> rebuilt = d76_build_active_prompt_atlas(s.d76_prompt_orig_rgba, rw, rh);
+                D3D12_RESOURCE_DESC rdesc{};
+                rdesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                rdesc.Width = rw;
+                rdesc.Height = rh;
+                rdesc.DepthOrArraySize = 1u;
+                rdesc.MipLevels = 1u;
+                rdesc.Format = kColorFormat;
+                rdesc.SampleDesc.Count = 1u;
+                rdesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+                D3D12_HEAP_PROPERTIES rheap{};
+                rheap.Type = D3D12_HEAP_TYPE_DEFAULT;
+                ComPtr<ID3D12Resource> new_img;
+                if (SUCCEEDED(s.device->CreateCommittedResource(
+                        &rheap, D3D12_HEAP_FLAG_NONE, &rdesc,
+                        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&new_img)))) {
+                    const std::uint32_t new_srv = allocate_texture_srv(s);
+                    if (new_srv != 0u) {
+                        const std::uint32_t old_srv = tex.srv_index;
+                        for (Dx12FrameResources &retire : s.frames)
+                            retire.transient_resources.push_back(tex.image);
+                        retire_texture_srv(s, old_srv);
+                        s.texture_cache_bytes -= std::min<std::uint64_t>(s.texture_cache_bytes, tex.resident_bytes);
+                        tex.image = std::move(new_img);
+                        tex.srv_index = new_srv;
+                        tex.width = rw;
+                        tex.height = rh;
+                        tex.mip_levels = 1u;
+                        tex.resident_bytes = rebuilt.size();
+                        tex.rgba8 = std::move(rebuilt);
+                        s.texture_cache_bytes += tex.resident_bytes;
+                        D3D12_SHADER_RESOURCE_VIEW_DESC srv_d{};
+                        srv_d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                        srv_d.Format = kColorFormat;
+                        srv_d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                        srv_d.Texture2D.MipLevels = 1u;
+                        s.device->CreateShaderResourceView(tex.image.Get(), &srv_d, srv_cpu(s, tex.srv_index));
+                        for (Dx12Batch &b : s.batches)
+                            if (b.bound_srv_index == old_srv) b.bound_srv_index = new_srv;
+                        clear_texture_lookup_cache(s);
+                        s.pending_texture_keys.push_back(s.d76_prompt_atlas_key);
+                    }
+                }
+            }
+        }
+    }
+    record_pending_texture_uploads(s, frame);]=]
+        dx12_src "${dx12_src}")
+    string(REPLACE "${bp_reset_anchor}"
+        "    s.d76_prompt_atlas_key = 0u;\n    s.d76_prompt_atlas_gen = 0u;\n    s.d76_prompt_orig_rgba.clear();\n${bp_reset_anchor}"
+        dx12_src "${dx12_src}")
+
     set(adapted_dx12 "${CMAKE_BINARY_DIR}/driver76_ge_gpu_backend_dx12.cpp")
     file(CONFIGURE OUTPUT "${adapted_dx12}" CONTENT "${dx12_src}" @ONLY)
+    set_source_files_properties("${adapted_dx12}" PROPERTIES OBJECT_DEPENDS
+        "${d76_src_dir}/button_prompts.hpp;${d76_src_dir}/keybindings.hpp;${d76_src_dir}/gamepad_bindings.hpp")
     list(REMOVE_ITEM sources "${orig_dx12}")
     list(APPEND sources "${adapted_dx12}")
 
@@ -868,10 +957,10 @@ bool ge_gpu_backend_accumulate_hardware_packed_0115(]=] dx12_src "${dx12_src}")
             file(READ "${orig_tu}" tu_src)
             if(tu STREQUAL "vcs_fps_overlay.cpp")
                 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                    "${d76_ov_src_dir}/controls_overlay.inl" "${d76_ov_src_dir}/keybindings.hpp")
+                    "${d76_ov_src_dir}/controls_overlay.inl" "${d76_ov_src_dir}/keybindings.hpp" "${d76_ov_src_dir}/gamepad_bindings.hpp")
                 file(READ "${d76_ov_src_dir}/controls_overlay.inl" d76_ov_inl)
                 string(REPLACE "#include \"vcs_config.hpp\""
-                    "#include \"vcs_config.hpp\"\n#include \"${d76_ov_src_dir}/keybindings.hpp\"\n${d76_ov_inl}"
+                    "#include \"vcs_config.hpp\"\n#include \"${d76_ov_src_dir}/keybindings.hpp\"\n#include \"${d76_ov_src_dir}/gamepad_bindings.hpp\"\n${d76_ov_inl}"
                     tu_src "${tu_src}")
                 string(REPLACE "std::uint32_t g_last_observed_target{};"
                     "std::uint32_t g_last_observed_target{0xFFFFFFFFu};"
@@ -905,7 +994,7 @@ bool ge_gpu_backend_accumulate_hardware_packed_0115(]=] dx12_src "${dx12_src}")
             file(CONFIGURE OUTPUT "${adapted_tu}" CONTENT "${tu_src}" @ONLY)
             if(tu STREQUAL "vcs_fps_overlay.cpp")
                 set_source_files_properties("${adapted_tu}" PROPERTIES OBJECT_DEPENDS
-                    "${d76_ov_src_dir}/controls_overlay.inl;${d76_ov_src_dir}/keybindings.hpp")
+                    "${d76_ov_src_dir}/controls_overlay.inl;${d76_ov_src_dir}/keybindings.hpp;${d76_ov_src_dir}/gamepad_bindings.hpp")
             endif()
             list(REMOVE_ITEM sources "${orig_tu}")
             list(APPEND sources "${adapted_tu}")

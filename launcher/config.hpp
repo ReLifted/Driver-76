@@ -36,6 +36,7 @@ struct LauncherSettings {
     bool invert_camera_y = false;
     bool modern_gamepad_triggers = false; // false = Native PSP 1:1 (default), true = RT/LT Gas/Brake
     bool show_controls_overlay = false;   // On-screen contextual PC controls & PSP prompt translator
+    std::string button_prompts = "auto";  // auto | keyboard | xbox | playstation | original
     KeyBindings key_bindings = default_key_bindings();
 
     // Launcher-only preferences (saved in launcher.ini)

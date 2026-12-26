@@ -2,6 +2,7 @@
 #include "disc_setup.hpp"
 #include "save_slots.hpp"
 #include "../src/achievements.hpp"
+#include "../src/button_prompts.hpp"
 #include "../src/gamepad_bindings.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -91,6 +92,7 @@ int main() {
     s.invert_camera_y = true;
     s.modern_gamepad_triggers = true;
     s.show_controls_overlay = true;
+    s.button_prompts = "xbox";
     s.key_bindings[d76::KeyAction::Handbrake] = VK_LSHIFT;
     s.key_bindings[d76::KeyAction::Horn] = 'G';
     s.key_bindings[d76::KeyAction::EnterExit] = 'E';
@@ -108,6 +110,7 @@ int main() {
     assert(reloaded.mouse_sensitivity == 18 && reloaded.invert_camera_y == true);
     assert(reloaded.modern_gamepad_triggers == true);
     assert(reloaded.show_controls_overlay == true);
+    assert(reloaded.button_prompts == "xbox");
     assert(reloaded.key_bindings[d76::KeyAction::Handbrake] == VK_LSHIFT);
     assert(reloaded.key_bindings[d76::KeyAction::Horn] == 'G');
     assert(reloaded.key_bindings[d76::KeyAction::EnterExit] == 'E');
@@ -424,6 +427,77 @@ int main() {
             assert(d76::sync_achievements_for_save_root(real_tmp, real_store, real_prog, &newly));
             assert(newly.empty());
         }
+    }
+
+    // 7. Dynamic on-screen button prompts: mode parsing, Sony vs Xbox/non-Sony detection,
+    //    and 4x RGBA8 atlas synthesis across devices & contexts.
+    {
+        assert(d76::parse_prompt_mode("auto") == d76::PromptMode::Auto);
+        assert(d76::parse_prompt_mode("  KEYBOARD ") == d76::PromptMode::Keyboard);
+        assert(d76::parse_prompt_mode("teclado") == d76::PromptMode::Keyboard);
+        assert(d76::parse_prompt_mode("xbox") == d76::PromptMode::Xbox);
+        assert(d76::parse_prompt_mode("xbox360") == d76::PromptMode::Xbox);
+        assert(d76::parse_prompt_mode("playstation") == d76::PromptMode::PlayStation);
+        assert(d76::parse_prompt_mode("ps5") == d76::PromptMode::PlayStation);
+        assert(d76::parse_prompt_mode("original") == d76::PromptMode::Original);
+
+        // Sony controllers (by USB VID 0x054C in SDL3 GUID or controller name) -> PlayStation prompts.
+        assert(d76::is_sony_controller("Generic HID", "030000004c050000e60c000000000000"));
+        assert(d76::is_sony_controller("Generic BT",  "050000004C050000C405000000010000"));
+        assert(d76::is_sony_controller("DualSense Wireless Controller", ""));
+        assert(d76::is_sony_controller("DualShock 4", nullptr));
+        assert(d76::is_sony_controller("PS4 Controller", nullptr));
+        assert(d76::is_sony_controller("PS3 Sixaxis", nullptr));
+        assert(d76::is_sony_controller("Wireless Controller", nullptr));
+
+        // Xbox and all non-Sony controllers -> Xbox prompts (false).
+        assert(!d76::is_sony_controller("Xbox 360 Controller", "030000005e0400008e02000000000000"));
+        assert(!d76::is_sony_controller("Xbox Series X Controller", "030000005e040000120b000000000000"));
+        assert(!d76::is_sony_controller("XInput Controller", ""));
+        assert(!d76::is_sony_controller("Nintendo Switch Pro Controller", "030000007e0500000920000000000000"));
+        assert(!d76::is_sony_controller("8BitDo Ultimate Controller", "03000000c82d00000631000000000000"));
+        assert(!d76::is_sony_controller("Logitech Gamepad F310", "030000006d0400001dc2000000000000"));
+        assert(!d76::is_sony_controller("Generic USB Joystick", ""));
+        assert(!d76::is_sony_controller(nullptr, nullptr));
+
+        // Atlas synthesis: preserve non-prompt regions, replace button slots cleanly,
+        // and vary between Xbox, Keyboard, and Menu vs In-Vehicle / On-Foot contexts.
+        std::vector<std::byte> orig(static_cast<std::size_t>(d76::kPromptAtlasOrigWidth) *
+                                    d76::kPromptAtlasOrigHeight * 4u, std::byte{0});
+        // Paint a recognizable marker inside the PSP diagram area (x=150, y=50) outside all 13 button slots.
+        const std::size_t marker_off = (50u * d76::kPromptAtlasOrigWidth + 150u) * 4u;
+        orig[marker_off + 0u] = std::byte{0x44};
+        orig[marker_off + 1u] = std::byte{0x88};
+        orig[marker_off + 2u] = std::byte{0xCC};
+        orig[marker_off + 3u] = std::byte{0xFF};
+
+        const auto kb = d76::default_key_bindings();
+        const auto gp_modern = d76::default_gamepad_bindings(true);
+        const auto xb_menu = d76::build_prompt_atlas_rgba8(orig, d76::PromptDevice::Xbox, 0, kb, gp_modern, true);
+        const auto xb_foot = d76::build_prompt_atlas_rgba8(orig, d76::PromptDevice::Xbox, 1, kb, gp_modern, true);
+        const auto xb_veh  = d76::build_prompt_atlas_rgba8(orig, d76::PromptDevice::Xbox, 2, kb, gp_modern, true);
+        const auto kb_menu = d76::build_prompt_atlas_rgba8(orig, d76::PromptDevice::Keyboard, 0, kb, gp_modern, true);
+        const auto kb_veh  = d76::build_prompt_atlas_rgba8(orig, d76::PromptDevice::Keyboard, 2, kb, gp_modern, true);
+
+        const std::size_t expected_hi = static_cast<std::size_t>(d76::kPromptAtlasHiWidth) *
+                                        d76::kPromptAtlasHiHeight * 4u;
+        assert(xb_menu.size() == expected_hi);
+        assert(xb_foot.size() == expected_hi);
+        assert(xb_veh.size() == expected_hi);
+        assert(kb_menu.size() == expected_hi);
+        assert(kb_veh.size() == expected_hi);
+
+        // Non-prompt diagram marker must survive bilinear 4x upscale intact.
+        const std::size_t hi_marker = ((50u * 4u + 1u) * d76::kPromptAtlasHiWidth + (150u * 4u + 1u)) * 4u;
+        assert(std::to_integer<int>(xb_menu[hi_marker + 2u]) > 150);
+        assert(std::to_integer<int>(xb_menu[hi_marker + 3u]) > 200);
+
+        // Cross slot must differ between Xbox (green A), Xbox vehicle modern (amber RT),
+        // Keyboard menu (ENT), and Keyboard vehicle (W); On-Foot modern matches Menu (A/X).
+        assert(xb_menu != kb_menu);
+        assert(xb_menu != xb_veh);
+        assert(xb_foot == xb_menu);
+        assert(kb_menu != kb_veh);
     }
 
     std::filesystem::remove_all(tmp, ec);

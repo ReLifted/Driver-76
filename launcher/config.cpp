@@ -184,6 +184,13 @@ bool load_pspnative_ini(const std::filesystem::path &path, LauncherSettings &s) 
             else if (k == "InvertCameraY") s.invert_camera_y = parse_bool(v, s.invert_camera_y);
             else if (k == "ModernControlScheme") s.modern_gamepad_triggers = parse_bool(v, s.modern_gamepad_triggers);
             else if (k == "ControlsOverlay") s.show_controls_overlay = parse_bool(v, s.show_controls_overlay);
+            else if (k == "ButtonPrompts") {
+                const auto low = lower_copy(v);
+                if (low == "auto" || low == "keyboard" || low == "xbox" ||
+                    low == "playstation" || low == "original") {
+                    s.button_prompts = low;
+                }
+            }
         } else if (section == "Keyboard") {
             for (std::size_t i = 0; i < kKeyActionCount; ++i) {
                 const auto action = static_cast<KeyAction>(i);
@@ -236,6 +243,7 @@ bool save_pspnative_ini(const std::filesystem::path &path, const LauncherSetting
         {"InvertCameraY", bool_str(s.invert_camera_y)},
         {"ModernControlScheme", bool_str(s.modern_gamepad_triggers)},
         {"ControlsOverlay", bool_str(s.show_controls_overlay)},
+        {"ButtonPrompts", s.button_prompts.empty() ? "auto" : s.button_prompts},
     };
     auto &kb_sec = updates["Keyboard"];
     for (std::size_t i = 0; i < kKeyActionCount; ++i) {

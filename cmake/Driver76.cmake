@@ -687,10 +687,10 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
     # native PSP 1:1 gamepad controls (with optional ModernControlScheme=true).
     set(orig_window "${CMAKE_SOURCE_DIR}/host/display_window.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${orig_window}" "${src}/controls.inl" "${src}/camera.inl" "${src}/keybindings.hpp" "${src}/gamepad_bindings.hpp" "${src}/monitors.hpp")
+        "${orig_window}" "${src}/controls.inl" "${src}/camera.inl" "${src}/keybindings.hpp" "${src}/gamepad_bindings.hpp" "${src}/button_prompts.hpp" "${src}/monitors.hpp")
     file(READ "${orig_window}" window_src)
     string(REPLACE "#include \"vcs_vehicle_input.hpp\""
-        "#include \"vcs_vehicle_input.hpp\"\n#include \"${src}/keybindings.hpp\"\n#include \"${src}/gamepad_bindings.hpp\"\n#include \"${src}/monitors.hpp\""
+        "#include \"vcs_vehicle_input.hpp\"\n#include \"${src}/keybindings.hpp\"\n#include \"${src}/gamepad_bindings.hpp\"\n#include \"${src}/button_prompts.hpp\"\n#include \"${src}/monitors.hpp\""
         window_src "${window_src}")
     set(cam_ns_anchor "namespace vcs {\nnamespace {")
     string(FIND "${window_src}" "${cam_ns_anchor}" cam_ns_pos)
@@ -709,7 +709,7 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         message(FATAL_ERROR "Cannot find WM_KEYDOWN anchor in display_window.cpp")
     endif()
     string(REPLACE "${keydown_anchor}"
-        "    case WM_KEYDOWN:\n        if ((wparam == VK_F1 || wparam == VK_F2) && (lparam & (1LL << 30)) == 0) {\n            d76_controls_overlay_toggle();\n        } else if (wparam == VK_F3 && (lparam & (1LL << 30)) == 0) {\n            d76_fps_overlay_toggle();\n        }\n        return 0;"
+        "    case WM_KEYDOWN:\n        if ((wparam == VK_F1 || wparam == VK_F2) && (lparam & (1LL << 30)) == 0) {\n            d76_controls_overlay_toggle();\n        } else if (wparam == VK_F3 && (lparam & (1LL << 30)) == 0) {\n            d76_fps_overlay_toggle();\n        } else {\n            d76_notify_prompt_device(0u);\n        }\n        return 0;"
         window_src "${window_src}")
     string(REPLACE "    case WM_MOUSEWHEEL:\n        state.wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA,\n                              std::memory_order_relaxed);\n        return 0;"
         "    case WM_MOUSEWHEEL:\n        state.wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA,\n                              std::memory_order_relaxed);\n        if (state.focused.load(std::memory_order_relaxed)) {\n            d76_on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wparam));\n        }\n        return 0;"
@@ -725,7 +725,7 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         endif()
     endforeach()
     string(REPLACE "${focus_anchor}"
-        "    case WM_SETFOCUS:\n        state.focused.store(true, std::memory_order_release);\n        d76_audio_set_focus_muted(false);\n        if (state.configuration.fullscreen) {\n            state.mouse_captured = true;\n            d76_update_cursor_clip(window, true);\n        }\n        d76_notify_focus_change();\n        return 0;\n    case WM_KILLFOCUS:\n        state.focused.store(false, std::memory_order_release);\n        d76_audio_set_focus_muted(true);\n        state.mouse_captured = false;\n        d76_update_cursor_clip(window, false);\n        d76_camera_on_focus_lost();\n        return 0;\n    case WM_ACTIVATEAPP:\n        if (wparam == FALSE) {\n            state.focused.store(false, std::memory_order_release);\n            d76_audio_set_focus_muted(true);\n            state.mouse_captured = false;\n            d76_update_cursor_clip(window, false);\n            d76_camera_on_focus_lost();\n        } else {\n            state.focused.store(true, std::memory_order_release);\n            d76_audio_set_focus_muted(false);\n            d76_notify_focus_change();\n        }\n        return 0;\n    case WM_LBUTTONDOWN:\n    case WM_RBUTTONDOWN:\n    case WM_MBUTTONDOWN:\n        if (!state.focused.load(std::memory_order_acquire)) {\n            state.focused.store(true, std::memory_order_release);\n            d76_audio_set_focus_muted(false);\n            d76_notify_focus_change();\n        }\n        if (state.focused.load(std::memory_order_relaxed) && !state.mouse_captured) {\n            state.mouse_captured = true;\n            d76_update_cursor_clip(window, true);\n        }\n        return 0;\n    case WM_ENTERSIZEMOVE:\n        state.mouse_captured = false;\n        d76_update_cursor_clip(window, false);\n        return 0;\n    case WM_MOVE:\n    case WM_SIZE:\n        if (state.mouse_captured && state.focused.load(std::memory_order_relaxed)) {\n            d76_update_cursor_clip(window, true);\n        }\n        break;"
+        "    case WM_SETFOCUS:\n        state.focused.store(true, std::memory_order_release);\n        d76_audio_set_focus_muted(false);\n        if (state.configuration.fullscreen) {\n            state.mouse_captured = true;\n            d76_update_cursor_clip(window, true);\n        }\n        d76_notify_focus_change();\n        return 0;\n    case WM_KILLFOCUS:\n        state.focused.store(false, std::memory_order_release);\n        d76_audio_set_focus_muted(true);\n        state.mouse_captured = false;\n        d76_update_cursor_clip(window, false);\n        d76_camera_on_focus_lost();\n        return 0;\n    case WM_ACTIVATEAPP:\n        if (wparam == FALSE) {\n            state.focused.store(false, std::memory_order_release);\n            d76_audio_set_focus_muted(true);\n            state.mouse_captured = false;\n            d76_update_cursor_clip(window, false);\n            d76_camera_on_focus_lost();\n        } else {\n            state.focused.store(true, std::memory_order_release);\n            d76_audio_set_focus_muted(false);\n            d76_notify_focus_change();\n        }\n        return 0;\n    case WM_LBUTTONDOWN:\n    case WM_RBUTTONDOWN:\n    case WM_MBUTTONDOWN:\n        if (!state.focused.load(std::memory_order_acquire)) {\n            state.focused.store(true, std::memory_order_release);\n            d76_audio_set_focus_muted(false);\n            d76_notify_focus_change();\n        }\n        if (state.focused.load(std::memory_order_relaxed)) {\n            d76_notify_prompt_device(0u);\n            if (!state.mouse_captured) {\n                state.mouse_captured = true;\n                d76_update_cursor_clip(window, true);\n            }\n        }\n        return 0;\n    case WM_ENTERSIZEMOVE:\n        state.mouse_captured = false;\n        d76_update_cursor_clip(window, false);\n        return 0;\n    case WM_MOVE:\n    case WM_SIZE:\n        if (state.mouse_captured && state.focused.load(std::memory_order_relaxed)) {\n            d76_update_cursor_clip(window, true);\n        }\n        break;"
         window_src "${window_src}")
     string(REPLACE "${raw_mouse_anchor}"
         "${raw_mouse_anchor}\n                    d76_camera_on_raw_mouse(raw->data.mouse.lLastX, raw->data.mouse.lLastY, state.focused.load(std::memory_order_relaxed));"
@@ -754,8 +754,8 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
     string(REPLACE "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}};"
         "{PORT_BTN_LEFT, kPadDpadLeft}, {PORT_BTN_RIGHT, kPadDpadRight}, {PORT_BTN_LS, 0x0040u}, {PORT_BTN_RS, 0x0080u}};"
         window_src "${window_src}")
-    string(REPLACE "${sdl_fallback_from}" "        port_input_pad(0, &p);\n        if (p.connected) {" window_src "${window_src}")
-    string(REPLACE "${sdl_fallback_end}" "        shaped = true;\n        return true;\n        }\n    }" window_src "${window_src}")
+    string(REPLACE "${sdl_fallback_from}" "        port_input_pad(0, &p);\n        if (p.connected) {\n            g_d76_pad_is_sony.store(d76::is_sony_controller(p.name, p.guid), std::memory_order_relaxed);" window_src "${window_src}")
+    string(REPLACE "${sdl_fallback_end}" "        shaped = true;\n        return true;\n        }\n    }\n    g_d76_pad_is_sony.store(false, std::memory_order_relaxed);" window_src "${window_src}")
     set(kb_start "constexpr KeyBinding kKeyBindings[] = {")
     set(kb_end "// WASD drives the analog stick rather than the D-pad")
     string(FIND "${window_src}" "${kb_start}" kfirst)
@@ -815,7 +815,7 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         message(FATAL_ERROR "Cannot find gamepad right-stick camera block in display_window.cpp")
     endif()
     string(REPLACE "${pad_cam_anchor}"
-        "${pad_cam_anchor}\n            d76_pad_rx = static_cast<float>(std::clamp(camera_x, -127, 127)) / 127.0f;\n            d76_pad_ry = static_cast<float>(std::clamp(camera_y, -127, 127)) / 127.0f;"
+        "${pad_cam_anchor}\n            d76_pad_rx = static_cast<float>(std::clamp(camera_x, -127, 127)) / 127.0f;\n            d76_pad_ry = static_cast<float>(std::clamp(camera_y, -127, 127)) / 127.0f;\n            if (camera_x != 0 || camera_y != 0 || std::abs(pad.gamepad.lx) > 8000 || std::abs(pad.gamepad.ly) > 8000) {\n                d76_notify_prompt_device(g_d76_pad_is_sony.load(std::memory_order_relaxed) ? 2u : 1u);\n            }"
         window_src "${window_src}")
     set(end_input_anchor "    return publish();\n}\n\nbool display_window_close_requested() {")
     string(FIND "${window_src}" "${end_input_anchor}" ei_pos)
@@ -875,7 +875,7 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
     set(adapted_window "${CMAKE_BINARY_DIR}/driver76_display_window.cpp")
     file(CONFIGURE OUTPUT "${adapted_window}" CONTENT "${window_src}" @ONLY)
     set_source_files_properties("${adapted_window}" PROPERTIES OBJECT_DEPENDS
-        "${src}/camera.inl;${src}/keybindings.hpp;${src}/gamepad_bindings.hpp")
+        "${src}/camera.inl;${src}/keybindings.hpp;${src}/gamepad_bindings.hpp;${src}/button_prompts.hpp")
     if(NOT orig_window IN_LIST sources)
         message(FATAL_ERROR "Cannot find display_window.cpp in PSPNative")
     endif()
@@ -1002,7 +1002,7 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         cfg_src "${cfg_src}")
     string(REPLACE "${cfg_anchor}" "section == \"simulate hdr\" || section == \"keyboard\" || section == \"gamepad\") {" cfg_src "${cfg_src}")
     string(REPLACE "${cfg_ctrl_anchor}"
-        "    if (key == \"controlsoverlay\" || key == \"gamepaddeadzone\") return;\n${cfg_ctrl_anchor}"
+        "    if (key == \"controlsoverlay\" || key == \"gamepaddeadzone\" || key == \"buttonprompts\" || key == \"promptstyle\" || key == \"iconosbotones\") return;\n${cfg_ctrl_anchor}"
         cfg_src "${cfg_src}")
     string(REPLACE "${cfg_disp_anchor}"
         "    if (key == \"monitor\" || key == \"display\") {\n        char *end = nullptr;\n        const long idx = std::strtol(trim_copy(value).c_str(), &end, 10);\n        if (end != nullptr && *end == 0 && idx >= -1 && idx <= 64) g_d76_monitor_index = static_cast<int>(idx);\n        return;\n    }\n${cfg_disp_anchor}"

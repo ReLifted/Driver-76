@@ -88,7 +88,7 @@ Actual performance depends on your hardware, settings, and scene.
 | --- | --- |
 | **Native rendering** | DirectX 12 with internal resolutions up to 4K, FSR or DLSS upscaling, MSAA, SMAA, anisotropic filtering, VSync, and GPU selection. |
 | **Shared ReLifted Launcher** | Open Driver ’76 from ReLifted Launcher to manage graphics, control profiles (keyboard/mouse and gamepad), save slots, and language settings. |
-| **Customizable PC controls** | Mouse camera on foot and in vehicles, remappable keyboard controls, and Xbox, PlayStation, or generic gamepad support. Select the original PSP layout or modern trigger controls. |
+| **Customizable PC controls** | Mouse camera on foot and in vehicles, remappable keyboard controls, Xbox/PlayStation/generic gamepad support, and live-switching on-screen button prompts (PlayStation, Xbox/non-Sony, or Keyboard & Mouse). Select the original PSP layout or modern trigger controls. |
 | **Save slots and languages** | Separate playthroughs and support for English, Spanish, French, German, and Italian. |
 | **Local achievements** | 18 offline achievements with in-game notifications and progress recognized from existing saves. |
 | **Disc verification** | The importer checks the ISO against the expected SHA-256 for the supported European release. |
@@ -163,6 +163,15 @@ The packaged build stores the default playthrough in `data\SAVEDATA` and extra s
 | Start / Back | Pause / map |
 
 For trigger-based driving, choose the modern **Gamepad Layout** in **Controls**. Right trigger accelerates, left trigger brakes or reverses, and the bumpers retain the PSP shoulder-button actions.
+
+### Dynamic on-screen button prompts
+
+In-game button prompts (as well as the optional `F1`/`F2` controls overlay) switch automatically in real time based on the last active input device:
+- **PlayStation controllers** (Sony DualShock / DualSense / PS3 / PS4 / PS5, detected by Sony USB VID `0x054C` or controller name): keep the native PSP PlayStation icons.
+- **Xbox & all non-Sony controllers** (Xbox 360 / One / Series, XInput, Switch Pro, 8BitDo, Logitech, and generic gamepads): render 4x high-resolution Xbox button icons (`A`/`B`/`X`/`Y`/`LB`/`RB`/`LT`/`RT`/`BACK`/`START`/`LS`/D-Pad) adapted to the active layout (Native PSP or Modern Triggers) and menu vs. driving context.
+- **Keyboard & Mouse**: render 4x high-resolution keycaps and mouse icons reading your live `[Keyboard]` bindings and menu / on-foot / driving context.
+
+You can override automatic detection via `ButtonPrompts` under `[Controls]` in `PSPNative.ini` or the `DRIVER76_BUTTON_PROMPTS` environment variable (`auto`, `keyboard`, `xbox`, `playstation`, or `original`).
 
 ### Graphics and controls
 

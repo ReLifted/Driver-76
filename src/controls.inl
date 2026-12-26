@@ -7,6 +7,7 @@
 // Mouse movement and gamepad right stick drive on-foot camera look natively.
 static std::atomic<bool> g_d76_horn_down{false};
 static std::atomic<bool> g_d76_veh_reload_down{false};
+static std::atomic<bool> g_d76_pad_is_sony{false};
 static std::atomic<std::int64_t> g_d76_wheel_left_until_ms{0};
 static std::atomic<std::int64_t> g_d76_wheel_right_until_ms{0};
 
@@ -14,6 +15,7 @@ inline void d76_on_mouse_wheel(int delta) noexcept {
     const std::int64_t until = d76_steady_ms() + 120;
     if (delta > 0) g_d76_wheel_left_until_ms.store(until, std::memory_order_relaxed);
     else if (delta < 0) g_d76_wheel_right_until_ms.store(until, std::memory_order_relaxed);
+    d76_notify_prompt_device(0u);
 }
 
 inline const d76::KeyBindings &d76_key_bindings() {
@@ -62,6 +64,10 @@ inline void d76_apply_gamepad_bindings(HostInputState &input, std::uint16_t butt
     const bool accel = down(d76::PadAction::Accelerate);
     const bool brake = down(d76::PadAction::Brake);
     const bool reload = down(d76::PadAction::Reload);
+    const bool hb = down(d76::PadAction::Handbrake);
+    const bool car = down(d76::PadAction::EnterExit);
+    const bool fire = down(d76::PadAction::Fire);
+    const bool aim = down(d76::PadAction::Aim);
 
     if (accel) {
         input.buttons |= kPspCross;
@@ -71,10 +77,10 @@ inline void d76_apply_gamepad_bindings(HostInputState &input, std::uint16_t butt
         input.buttons |= kPspSquare;
         if (in_vehicle) input.brake = true;
     }
-    if (down(d76::PadAction::Handbrake))  input.buttons |= kPspCircle;
-    if (down(d76::PadAction::EnterExit))  input.buttons |= kPspTriangle;
-    if (down(d76::PadAction::Fire))       input.buttons |= kPspRTrigger;
-    if (down(d76::PadAction::Aim))        input.buttons |= kPspLTrigger;
+    if (hb)                               input.buttons |= kPspCircle;
+    if (car)                              input.buttons |= kPspTriangle;
+    if (fire)                             input.buttons |= kPspRTrigger;
+    if (aim)                              input.buttons |= kPspLTrigger;
     const bool default_horn_chord = gp[d76::PadAction::Horn] == d76::PadButton::LS &&
         gp[d76::PadAction::Handbrake] == d76::PadButton::B &&
         (gp[d76::PadAction::Accelerate] == d76::PadButton::A || !d76::gamepad_bindings_contains(gp, d76::PadButton::A));
@@ -93,6 +99,20 @@ inline void d76_apply_gamepad_bindings(HostInputState &input, std::uint16_t butt
     if (down(d76::PadAction::SwapWeapon)) input.buttons |= kPspRight;
     if (down(d76::PadAction::Map))        input.buttons |= kPspSelect;
     if (down(d76::PadAction::Pause))      input.buttons |= kPspStart;
+
+    if (buttons != 0u || lt > 64u || rt > 64u) {
+        d76_notify_prompt_device(g_d76_pad_is_sony.load(std::memory_order_relaxed) ? 2u : 1u);
+        std::uint32_t pad_mask = d76_controls_live_mask();
+        if (accel)     pad_mask |= (1u << 0u);
+        if (brake)     pad_mask |= (1u << 1u);
+        if (hb)        pad_mask |= (1u << 2u);
+        if (fire)      pad_mask |= (1u << 3u);
+        if (aim)       pad_mask |= (1u << 4u);
+        if (reload)    pad_mask |= (1u << 5u);
+        if (car)       pad_mask |= (1u << 6u);
+        if (horn_down) pad_mask |= (1u << 7u);
+        d76_note_live_input(d76_controls_in_combat() || fire || aim, pad_mask);
+    }
 
     // Preserved fallbacks when the physical button is not assigned elsewhere:
     // - Native PSP mode keeps L2/LT = L and R2/RT = R.
@@ -181,6 +201,11 @@ inline void d76_apply_keyboard_bindings(HostInputState &input, bool &horn_down, 
     fallback(VK_DOWN,    kPspDown);
     fallback(VK_LEFT,    kPspLeft);
     fallback(VK_RIGHT,   kPspRight);
+
+    if (live_mask != 0u || input.buttons != 0u ||
+        pressed(d76::KeyAction::MoveLeft) || pressed(d76::KeyAction::MoveRight)) {
+        d76_notify_prompt_device(0u);
+    }
 }
 
 constexpr KeyBinding kKeyBindings[] = {{0, 0}};

@@ -27,6 +27,9 @@ struct D76CameraState {
     std::atomic<std::uint32_t> live_action_mask{0};
     std::atomic<bool> overlay_user_toggled{false};
     std::atomic<bool> fps_overlay_user_toggled{false};
+    // Active prompt device (0 = Keyboard+Mouse, 1 = Xbox/non-Sony, 2 = PlayStation/Sony).
+    std::atomic<std::uint8_t> prompt_device{0};
+    std::atomic<std::uint32_t> prompt_device_gen{1};
 
     // Live frame performance metrics for the Performance [F3] overlay.
     std::atomic<std::uint64_t> perf_frame_count{0};
@@ -110,6 +113,74 @@ inline void d76_camera_on_raw_mouse(std::int32_t dx, std::int32_t dy, bool focus
     D76CameraState &s = d76_camera_state();
     s.raw_mouse_dx.fetch_add(dx, std::memory_order_relaxed);
     s.raw_mouse_dy.fetch_add(dy, std::memory_order_relaxed);
+    if (std::abs(dx) + std::abs(dy) >= 6) {
+        if (s.prompt_device.exchange(0u, std::memory_order_relaxed) != 0u) {
+            s.prompt_device_gen.fetch_add(1u, std::memory_order_release);
+        }
+    }
+}
+
+inline void d76_notify_prompt_device(std::uint8_t device) noexcept {
+    D76CameraState &s = d76_camera_state();
+    if (s.prompt_device.exchange(device, std::memory_order_relaxed) != device) {
+        s.prompt_device_gen.fetch_add(1u, std::memory_order_release);
+    }
+}
+
+std::uint8_t d76_button_prompts_mode() noexcept {
+    // 0 = auto, 1 = keyboard, 2 = xbox, 3 = playstation, 4 = original
+    static const std::uint8_t mode = []() -> std::uint8_t {
+        if (const char *env = std::getenv("DRIVER76_BUTTON_PROMPTS"); env && *env) {
+            return static_cast<std::uint8_t>(d76::parse_prompt_mode(env));
+        }
+        const VcsConfiguration &cfg = vcs_configuration();
+        std::filesystem::path ini_path;
+        if (cfg.initialized && !cfg.source_path.empty()) {
+            ini_path = cfg.source_path;
+        } else if (cfg.initialized && !cfg.executable_directory.empty()) {
+            ini_path = cfg.executable_directory / "PSPNative.ini";
+        }
+        if (!ini_path.empty()) {
+            std::ifstream in(ini_path);
+            std::string line, section;
+            while (std::getline(in, line)) {
+                while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.erase(line.begin());
+                while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+                if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+                if (line.front() == '[' && line.back() == ']') {
+                    section = line.substr(1, line.size() - 2);
+                    std::transform(section.begin(), section.end(), section.begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    continue;
+                }
+                if (section != "controls") continue;
+                const auto eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                std::string k = line.substr(0, eq);
+                std::string v = line.substr(eq + 1);
+                while (!k.empty() && std::isspace(static_cast<unsigned char>(k.back()))) k.pop_back();
+                std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (k == "buttonprompts" || k == "promptstyle" || k == "iconosbotones") {
+                    return static_cast<std::uint8_t>(d76::parse_prompt_mode(v));
+                }
+            }
+        }
+        return 0u;
+    }();
+    return mode;
+}
+
+std::uint8_t d76_active_prompt_style() noexcept {
+    // Returns 0 = Keyboard+Mouse, 1 = Xbox/non-Sony, 2 = PlayStation/Sony (original PSP icons)
+    const std::uint8_t mode = d76_button_prompts_mode();
+    if (mode == 1u) return 0u;
+    if (mode == 2u) return 1u;
+    if (mode == 3u || mode == 4u) return 2u;
+    return d76_camera_state().prompt_device.load(std::memory_order_relaxed);
+}
+
+std::uint32_t d76_prompt_device_generation() noexcept {
+    return d76_camera_state().prompt_device_gen.load(std::memory_order_acquire);
 }
 
 inline void d76_camera_on_focus_lost() noexcept {
