@@ -61,5 +61,72 @@
       "path": "data/launcher.ini",
       "fallbackPath": "build/native/bin/launcher.ini"
     }
+  ],
+  "presets": [
+    {
+      "id": "psp-original",
+      "displayName": "Original PSP",
+      "displayNameEs": "PSP Original",
+      "badge": "480x272 · 30 FPS",
+      "description": "Authentic PSP 480x272 rendering with crisp nearest-neighbor scaling and 30 FPS lock.",
+      "descriptionEs": "Renderizado auténtico de PSP a 480x272 con escalado cercano nítido y tope de 30 FPS.",
+      "values": {
+        "internal_resolution_mode": "PSP",
+        "upscale_filter": "Nearest",
+        "msaa": "1",
+        "smaa": "false",
+        "anisotropic_filtering": "1",
+        "frame_rate": "30"
+      }
+    },
+    {
+      "id": "performance",
+      "displayName": "Performance",
+      "displayNameEs": "Rendimiento",
+      "badge": "2x · Uncapped",
+      "description": "Fast 2x PSP internal resolution with low GPU overhead for laptops and integrated graphics.",
+      "descriptionEs": "Resolución interna 2x de PSP con bajo consumo de GPU ideal para portátiles e integradas.",
+      "values": {
+        "internal_resolution_mode": "Scale",
+        "internal_scale": "2",
+        "upscale_filter": "Bilinear",
+        "msaa": "1",
+        "smaa": "false",
+        "anisotropic_filtering": "4",
+        "frame_rate": "0"
+      }
+    },
+    {
+      "id": "balanced",
+      "displayName": "Balanced",
+      "displayNameEs": "Equilibrado",
+      "badge": "Recommended",
+      "description": "Desktop native rendering with AMD FSR, 2x MSAA, SMAA, and 8x anisotropic filtering.",
+      "descriptionEs": "Resolución nativa del escritorio con AMD FSR, MSAA 2x, SMAA y filtrado anisotrópico 8x.",
+      "values": {
+        "internal_resolution_mode": "Desktop",
+        "upscale_filter": "FSR",
+        "msaa": "2",
+        "smaa": "true",
+        "anisotropic_filtering": "8",
+        "frame_rate": "0"
+      }
+    },
+    {
+      "id": "max-quality",
+      "displayName": "Max Quality",
+      "displayNameEs": "Calidad Máxima",
+      "badge": "4x MSAA · 16x AF",
+      "description": "Maximum visual sharpness at desktop resolution with 4x MSAA, SMAA, and 16x anisotropic filtering.",
+      "descriptionEs": "Máxima nitidez a resolución de escritorio con MSAA 4x, SMAA y filtrado anisotrópico 16x.",
+      "values": {
+        "internal_resolution_mode": "Desktop",
+        "upscale_filter": "FSR",
+        "msaa": "4",
+        "smaa": "true",
+        "anisotropic_filtering": "16",
+        "frame_rate": "0"
+      }
+    }
   ]
 }
