@@ -70,7 +70,7 @@ foreach ($rel in $tracked) {
 
 if ($selected.Count -eq 0) { throw 'Allowlist matched 0 tracked files.' }
 
-New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+$OutputDir = (New-Item -ItemType Directory -Path $OutputDir -Force).FullName
 $stageDir   = Join-Path $OutputDir "stage-source-$Version"
 $inspectDir = Join-Path $OutputDir "inspect-source-$Version"
 $zipName    = "Driver76-ReLifted-Source-$Version-$gitCommit.zip"
