@@ -11,7 +11,7 @@
 param(
     [string]$RepoRoot = '',
     [string]$OutputDir = '',
-    [string]$Version = '0.1.0'
+    [string]$Version = '0.2.1'
 )
 
 $ErrorActionPreference = 'Stop'

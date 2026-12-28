@@ -21,7 +21,7 @@
 **Driver ’76 ReLifted** uses [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) to translate the European PSP executable to C++20 ahead of time. The Windows build uses a native DirectX 12 renderer, SDL3 gamepad input, and FFmpeg for PMF video and ATRAC3 audio.
 
 > [!IMPORTANT]
-> Use your own European PSP disc image, **`ULES-00740` v1.01**. The project supplies the source code and tools. You supply the game files. Gameplay and achievements work offline after import.
+> The project supplies the source code and tools. You supply the game files. Gameplay and achievements work offline after import.
 
 ---
 
@@ -99,7 +99,7 @@ Actual performance depends on your hardware, settings, and scene.
 
 ### Windows installer
 
-1. Download the Windows x64 setup from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Setup registers the game with [ReLifted Launcher](https://github.com/ReLifted/Launcher). If .NET 10 Desktop Runtime x64 is missing, setup downloads it from Microsoft and asks permission to install it.
+1. Download the Windows x64 setup from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Setup registers the game with ReLifted Launcher. If .NET 10 Desktop Runtime x64 is missing, setup downloads it from Microsoft and asks permission to install it.
 2. Open **Driver 76 ReLifted.exe** or its shortcut to launch **ReLifted Launcher**.
 3. If your European `ULES-00740` v1.01 ISO has not been imported yet, select it when prompted during first-run setup, then click **Play**.
 
@@ -190,10 +190,10 @@ Driver ’76 ReLifted adds 18 achievements for story progress, side jobs, collec
 After building the game, use Inno Setup 6 (6.3 or later) and the launcher artifacts pinned in `tools/launcher-release.json`. Set `RELIFTED_LAUNCHER_DIR` to that release directory or use a sibling ReLifted Launcher checkout.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Version 0.2.0
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Version 0.2.1
 ```
 
-`build/release/` contains `Driver76-ReLifted-0.2.0-Setup.exe`, `Driver76-ReLifted-0.2.0-Windows-x64.zip` and their SHA-256 files. Pass `-PortableOnly` to skip the installer and the Inno Setup dependency.
+`build/release/` contains `Driver76-ReLifted-0.2.1-Setup.exe`, `Driver76-ReLifted-0.2.1-Windows-x64.zip` and their SHA-256 files. Pass `-PortableOnly` to skip the installer and the Inno Setup dependency.
 
 Install for the current Windows user or extract the entire ZIP into a separate directory. Open **Driver 76 ReLifted.exe**. Keep it beside `relifted.game.json` and `data/`. Setup registers the manifest and creates a shortcut to the shared launcher. Uninstalling preserves player data. The ZIP includes a fallback under `data/` for computers without a shared installation and requires .NET 10 Desktop Runtime x64.
 
@@ -206,12 +206,17 @@ Use `powershell -ExecutionPolicy Bypass -File tools/launcher_package.ps1` to reg
 ```cmd
 python -m unittest discover -s tests -v
 build\launcher\launcher_tests.exe
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_installer_lifecycle.ps1
 python driver76.py smoke --test-profile
 python driver76.py smoke --test-gameplay
 ```
 
-The smoke and installer lifecycle tests use isolated directories for saves and settings.
+The smoke tests use isolated directories for saves and settings.
+
+To test the Windows packages, use a Windows account with the shared launcher installed and no existing Driver ’76 installation. Close the launcher first. The test checks the ZIP and both checksums, then installs, repairs and uninstalls the game in a temporary directory to verify that saves and settings survive.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-game-release.ps1 -SetupPath build/release/Driver76-ReLifted-0.2.1-Setup.exe
+```
 
 ## Credits
 

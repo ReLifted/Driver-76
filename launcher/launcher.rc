@@ -5,8 +5,8 @@
 1 RT_MANIFEST "launcher.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 0,2,1,0
+ PRODUCTVERSION 0,2,1,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -19,11 +19,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ReLifted"
             VALUE "FileDescription", "Driver '76 ReLifted Launcher"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "0.2.1.0"
             VALUE "InternalName", "Driver 76 ReLifted"
             VALUE "OriginalFilename", "Driver 76 ReLifted.exe"
             VALUE "ProductName", "Driver '76 ReLifted"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", "0.2.1"
         END
     END
     BLOCK "VarFileInfo"
