@@ -11,6 +11,7 @@
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=for-the-badge&logo=windows)](https://github.com/ReLifted/Driver-76/releases/latest)
 [![DirectX 12](https://img.shields.io/badge/Renderer-DirectX%2012-AC162C?style=for-the-badge)](#performance--benchmarks)
 [![Offline](https://img.shields.io/badge/Gameplay-Offline-2EA043?style=for-the-badge)](#getting-started)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)](LICENSE)
 
 [Screenshots](#screenshots) · [Performance](#performance--benchmarks) · [Getting Started](#getting-started) · [Launcher & Controls](#launcher-controls--overlays) · [Achievements](#local-achievements) · [Building](#build-from-source)
 
@@ -218,6 +219,10 @@ To test the Windows packages, use a Windows account with the shared launcher ins
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-game-release.ps1 -SetupPath build/release/Driver76-ReLifted-0.2.2-Setup.exe
 ```
 
-## Credits
+## Contributing
 
-See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for the dependencies, their licenses, and trademark information.
+Contributions, bug reports, and support for additional PSP regions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
+
+## License & Credits
+
+Driver ’76 ReLifted is licensed under the [GNU General Public License v3.0](LICENSE). See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for third-party dependencies, their licenses, and trademark information.

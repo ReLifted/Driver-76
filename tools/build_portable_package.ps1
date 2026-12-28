@@ -160,6 +160,7 @@ if ($crtDir) {
 foreach ($prof in (Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'profiles') -File -Filter '*.json')) {
     Copy-Item -LiteralPath $prof.FullName -Destination (Join-Path $profDir $prof.Name) -Force
 }
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination (Join-Path $dataDir 'LICENSE') -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $dataDir 'THIRD_PARTY_NOTICES.md') -Force
 
 . (Join-Path $PSScriptRoot 'launcher_release.ps1')
