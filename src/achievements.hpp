@@ -17,11 +17,21 @@
 
 namespace d76 {
 
-// Exact Driver '76 (ULES-00740 v1.01) save file (00000000.000) & guest RAM layout.
+// Exact Driver '76 (ULES-00740 / ULUS-10235 v1.01) save file (00000000.000) & guest RAM layout.
 // Verified against BOOT.BIN mission/profile routines and real save captures.
 inline constexpr std::size_t kSaveDataSize = 41312u; // 0xA160
+#ifdef DRIVER76_EDITION_ULUS10235
+inline constexpr std::uint32_t kGuestProfilePtrAddr = 0x08C3E0F0u;
+inline constexpr std::uint32_t kGuestProfileStaticAddr = 0x08D0D980u;
+#else
 inline constexpr std::uint32_t kGuestProfilePtrAddr = 0x08C3E1B0u;
 inline constexpr std::uint32_t kGuestProfileStaticAddr = 0x08D0DA40u;
+#endif
+
+inline bool is_driver76_save_dir(std::string_view dir_name) noexcept {
+    return dir_name.size() > 9u &&
+           (dir_name.rfind("ULES00740", 0u) == 0u || dir_name.rfind("ULUS10235", 0u) == 0u);
+}
 
 inline constexpr std::size_t kOffProfileNameUtf16 = 0x0000u; // 20 x uint16_t (40 bytes)
 inline constexpr std::size_t kOffLastMissionId    = 0x0028u; // uint32_t
@@ -591,7 +601,7 @@ inline std::size_t evaluate_and_unlock(const SaveProgress &progress,
     return added;
 }
 
-// Inspect all Driver '76 save directories (ULES00740*) under `savedata_root`,
+// Inspect all Driver '76 save directories (ULES00740* / ULUS10235*) under `savedata_root`,
 // reconcile existing progress into `savedata_root/achievements.ini`, and return
 // the most recently modified valid SaveProgress snapshot.
 inline bool sync_achievements_for_save_root(const std::filesystem::path &savedata_root,
@@ -617,7 +627,7 @@ inline bool sync_achievements_for_save_root(const std::filesystem::path &savedat
     for (const auto &entry : std::filesystem::directory_iterator(savedata_root, ec)) {
         if (ec || !entry.is_directory(ec) || ec) continue;
         const std::string dir_name = entry.path().filename().string();
-        if (dir_name.size() <= 9u || dir_name.rfind("ULES00740", 0u) != 0u) continue;
+        if (!is_driver76_save_dir(dir_name)) continue;
         const auto data_file = entry.path() / "00000000.000";
         std::error_code fec;
         if (!std::filesystem::is_regular_file(data_file, fec) || fec) continue;

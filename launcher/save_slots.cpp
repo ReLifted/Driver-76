@@ -115,7 +115,12 @@ bool write_slot_meta(const std::filesystem::path &slot_path,
     return out.good();
 }
 
-// Inspect Driver '76 PSP save slots (ULES00740*) inside `root`.
+bool is_driver76_save_dir(const std::string &dir_name) {
+    return dir_name.size() > 9u &&
+           (dir_name.rfind("ULES00740", 0) == 0 || dir_name.rfind("ULUS10235", 0) == 0);
+}
+
+// Inspect Driver '76 PSP save slots (ULES00740* / ULUS10235*) inside `root`.
 void inspect_slot_saves(SaveSlot &slot) {
     slot.has_save = false;
     slot.last_modified_label = "New Game";
@@ -127,7 +132,7 @@ void inspect_slot_saves(SaveSlot &slot) {
     for (const auto &entry : std::filesystem::directory_iterator(slot.path, ec)) {
         if (ec || !entry.is_directory(ec) || ec) continue;
         const std::string dir_name = entry.path().filename().string();
-        if (dir_name.size() <= 9u || dir_name.rfind("ULES00740", 0) != 0) continue;
+        if (!is_driver76_save_dir(dir_name)) continue;
         std::error_code fec;
         for (const auto &f : std::filesystem::directory_iterator(entry.path(), fec)) {
             if (fec || !f.is_regular_file(fec) || fec) continue;
@@ -246,7 +251,7 @@ bool duplicate_save_slot(const std::filesystem::path &bin_dir,
         for (const auto &entry : std::filesystem::directory_iterator(source.path, ec)) {
             if (ec || !entry.is_directory(ec) || ec) continue;
             const std::string dir_name = entry.path().filename().string();
-            if (dir_name.size() <= 9u || dir_name.rfind("ULES00740", 0) != 0) continue;
+            if (!is_driver76_save_dir(dir_name)) continue;
             const auto dst_dir = out_slot.path / dir_name;
             std::filesystem::create_directories(dst_dir, ec);
             if (ec) {

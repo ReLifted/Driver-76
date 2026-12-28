@@ -1,4 +1,4 @@
-"""Verify the supported PSP disc, stage local resources and index ALL.PSP."""
+"""Verify a supported PSP disc, stage local resources and index ALL.PSP."""
 import csv
 import hashlib
 import json
@@ -10,7 +10,21 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DISC = BUILD / "disc"
-PROFILE = json.loads((ROOT / "profiles/ULES00740.json").read_text(encoding="utf-8"))
+PROFILES_DIR = ROOT / "profiles"
+
+
+def load_profiles(folder=PROFILES_DIR):
+    profiles = {}
+    for path in sorted(Path(folder).glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        profiles[data["id"]] = data
+    if not profiles:
+        raise ValueError(f"No disc profiles found in {folder}")
+    return profiles
+
+
+PROFILES = load_profiles()
+PROFILE = PROFILES["ULES00740"]
 BOOT = DISC / PROFILE["boot"]
 BLOCK = 4 * 1024 * 1024
 
@@ -33,12 +47,59 @@ def select_iso(path):
     return images[0]
 
 
-def verify_image(image, profile):
-    # This profile uses sector offsets, so an ID or a matching title is insufficient.
-    if image.stat().st_size != profile["iso_size"] or digest(image) != profile["iso_sha256"]:
+def format_supported_profiles(profiles=None):
+    items = (profiles or PROFILES).values()
+    labels = []
+    for p in items:
+        region = p.get("region")
+        label = f"{p['id']} v{p['version']}"
+        if region:
+            label += f" ({region})"
+        labels.append(label)
+    return ", ".join(labels)
+
+
+def detect_profile(image, profiles=None):
+    pool = list((profiles or PROFILES).values())
+    size = image.stat().st_size
+    candidates = [p for p in pool if p["iso_size"] == size]
+    if candidates:
+        sha = digest(image)
+        for p in candidates:
+            if p["iso_sha256"] == sha:
+                return p
+    raise ValueError(
+        f"ISO does not match any supported Driver '76 release ({format_supported_profiles(profiles)}). "
+        "A profile for that exact disc image is required."
+    )
+
+
+def detect_installed_profile(disc_dir=DISC, profiles=None):
+    pool = list((profiles or PROFILES).values())
+    for p in pool:
+        boot_rel = p.get("boot")
+        if not boot_rel or boot_rel not in p.get("files", {}):
+            continue
+        boot = Path(disc_dir) / boot_rel
+        info = p["files"][boot_rel]
+        if boot.is_file() and boot.stat().st_size == info["size"] and digest(boot) == info["sha256"]:
+            return p
+    raise ValueError(
+        f"BOOT.BIN in {disc_dir} does not match any supported profile ({format_supported_profiles(profiles)}). "
+        "Re-run prepare."
+    )
+
+
+def verify_image(image, profile=None):
+    # Profiles use sector offsets, so an ID or a matching title is insufficient.
+    if profile is None:
+        profile = detect_profile(image)
+    elif image.stat().st_size != profile["iso_size"] or digest(image) != profile["iso_sha256"]:
         raise ValueError(f"ISO does not match {profile['id']} v{profile['version']}. "
                          "A profile for that exact disc image is required.")
-    print(f"Driver 76 · {profile['id']} v{profile['version']} · SHA-256 OK", flush=True)
+    region = f" ({profile['region']})" if profile.get("region") else ""
+    print(f"Driver 76 · {profile['id']} v{profile['version']}{region} · SHA-256 OK", flush=True)
+    return profile
 
 
 def copy_extent(stream, target, info):
@@ -69,8 +130,8 @@ def copy_extent(stream, target, info):
     return True
 
 
-def prepare(image, dest=DISC, profile=PROFILE):
-    verify_image(image, profile)
+def prepare(image, dest=DISC, profile=None):
+    profile = verify_image(image, profile)
     dest = dest.resolve()
     copied = 0
     with image.open("rb") as stream:
@@ -80,6 +141,7 @@ def prepare(image, dest=DISC, profile=PROFILE):
                 raise ValueError(f"Invalid disc destination path: {name}")
             copied += copy_extent(stream, path, info)
     print(f"{len(profile['files'])} files verified, {copied} extracted.", flush=True)
+    return profile
 
 
 def archive_index(path):
@@ -109,6 +171,7 @@ def archive_index(path):
 def prepare_movies(archive, rows, folder):
     """Make seekable input for the native decoder outside the virtual disc."""
     count = 0
+    expected = set()
     with archive.open("rb") as stream:
         for key, offset, size, magic in rows:
             if magic != b"PSMF".hex():
@@ -127,14 +190,21 @@ def prepare_movies(archive, rows, folder):
                 sha.update(data)
                 remaining -= len(data)
             info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
-            copy_extent(stream, folder / f"{offset}.pmf", info)
+            target = folder / f"{offset}.pmf"
+            copy_extent(stream, target, info)
+            expected.add(target.name)
             count += 1
+    if folder.is_dir():
+        for stale in folder.glob("*.pmf"):
+            if stale.name not in expected:
+                stale.unlink()
     return count
 
 
 def prepare_audio(archive, rows, folder):
     """Make seekable ATRAC3 input for the native audio decoder outside the virtual disc."""
     count = 0
+    expected = set()
     with archive.open("rb") as stream:
         for key, offset, size, magic in rows:
             if magic != b"RIFF".hex():
@@ -155,18 +225,26 @@ def prepare_audio(archive, rows, folder):
                 sha.update(data)
                 remaining -= len(data)
             info = {"lba": offset // 2048, "size": size, "sha256": sha.hexdigest()}
-            copy_extent(stream, folder / f"{offset}.at3", info)
+            target = folder / f"{offset}.at3"
+            copy_extent(stream, target, info)
+            expected.add(target.name)
             count += 1
+    if folder.is_dir():
+        for stale in folder.glob("*.at3"):
+            if stale.name not in expected:
+                stale.unlink()
     return count
 
 
-def index_disc():
-    archive = DISC / "PSP_GAME/USRDIR/ALL.PSP"
+def index_disc(disc_dir=DISC, build_dir=BUILD):
+    archive = Path(disc_dir) / "PSP_GAME/USRDIR/ALL.PSP"
+    build_dir = Path(build_dir)
     rows = list(archive_index(archive))
-    movies = prepare_movies(archive, rows, BUILD / "movies")
-    audio = prepare_audio(archive, rows, BUILD / "audio")
-    with (BUILD / "archive.csv").open("w", encoding="ascii", newline="") as out:
+    movies = prepare_movies(archive, rows, build_dir / "movies")
+    audio = prepare_audio(archive, rows, build_dir / "audio")
+    with (build_dir / "archive.csv").open("w", encoding="ascii", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["id", "offset", "size", "header_hex"])
         writer.writerows(rows)
-    print(f"ALL.PSP · {len(rows)} non-overlapping assets · {movies} movies · {audio} ATRAC3 tracks · build/archive.csv")
+    rel_csv = (build_dir / "archive.csv").relative_to(ROOT).as_posix() if build_dir.is_relative_to(ROOT) else str(build_dir / "archive.csv")
+    print(f"ALL.PSP · {len(rows)} non-overlapping assets · {movies} movies · {audio} ATRAC3 tracks · {rel_csv}")

@@ -84,8 +84,21 @@ function(driver76_profile)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${stick}")
     file(READ "${stick}" devctl)
     set(host "${before}${devctl}\n${after}")
+    if(NOT DEFINED DRIVER76_DISC_ID OR DRIVER76_DISC_ID STREQUAL "")
+        set(DRIVER76_DISC_ID "ULES00740")
+    endif()
+    if(NOT DRIVER76_DISC_ID STREQUAL "ULES00740" AND NOT DRIVER76_DISC_ID STREQUAL "ULUS10235")
+        message(FATAL_ERROR "Unsupported DRIVER76_DISC_ID: ${DRIVER76_DISC_ID} (expected ULES00740 or ULUS10235)")
+    endif()
+    target_compile_definitions(PSPNative PRIVATE "DRIVER76_EDITION_${DRIVER76_DISC_ID}=1")
+
+    if(DRIVER76_DISC_ID STREQUAL "ULUS10235")
+        set(d76_lang_switch "case 8u: {\n                    const char *lang = std::getenv(\"DRIVER76_LANGUAGE\");\n                    value = 1u;\n                    if (lang) {\n                        if (std::strcmp(lang, \"fr\") == 0) value = 2u;\n                        else if (std::strcmp(lang, \"es\") == 0) value = 3u;\n                    }\n                    break;\n                }")
+    else()
+        set(d76_lang_switch "case 8u: {\n                    const char *lang = std::getenv(\"DRIVER76_LANGUAGE\");\n                    value = 1u;\n                    if (lang) {\n                        if (std::strcmp(lang, \"fr\") == 0) value = 2u;\n                        else if (std::strcmp(lang, \"es\") == 0) value = 3u;\n                        else if (std::strcmp(lang, \"de\") == 0) value = 4u;\n                        else if (std::strcmp(lang, \"it\") == 0) value = 5u;\n                    }\n                    break;\n                }")
+    endif()
     string(REPLACE "case 8u: value = 1u; break;                     // language: English"
-                   "case 8u: {\n                    const char *lang = std::getenv(\"DRIVER76_LANGUAGE\");\n                    value = 1u;\n                    if (lang) {\n                        if (std::strcmp(lang, \"fr\") == 0) value = 2u;\n                        else if (std::strcmp(lang, \"es\") == 0) value = 3u;\n                        else if (std::strcmp(lang, \"de\") == 0) value = 4u;\n                        else if (std::strcmp(lang, \"it\") == 0) value = 5u;\n                    }\n                    break;\n                }" host "${host}")
+                   "${d76_lang_switch}" host "${host}")
     # PSPRecomp only dispatches VBlank sub-interrupt #15 (GTA VCS) and only
     # presents inside sceDisplayWaitVblankStart. Driver '76 flips in-game frames
     # via VBlank sub-interrupt #0 and skips WaitVblankStart when the flip ran.
@@ -1063,20 +1076,56 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         endmacro()
         set(d76_patched_unit_ids "")
 
-        # Feed Driver '76's PS2 controller struct (L_08A2B534) with raw mouse /
+        if(DRIVER76_DISC_ID STREQUAL "ULUS10235")
+            set(d76_addr_ctrl          "08A2B4E4")
+            set(d76_addr_beacon1       "08948878")
+            set(d76_addr_beacon1_inner "08948884")
+            set(d76_addr_beacon2       "0893C920")
+            set(d76_addr_cam_char      "08A12E5C")
+            set(d76_addr_cam_yaw_init  "08A13F50")
+            set(d76_addr_cam_yaw       "08A13F38")
+            set(d76_addr_cam_pitch     "08A10640")
+            set(d76_addr_cam_axis      "08A106C8")
+            set(d76_addr_cam_axis_ret  "08A106D8")
+            set(d76_addr_mainloop      "08A39030")
+            set(d76_addr_mainloop_ret  "08A39038")
+            set(d76_addr_mainloop_tgt  "08A91D64")
+            set(d76_addr_proplod       "0896EAF0")
+            set(d76_addr_peddist       "08881374")
+            set(d76_addr_pedinit       "0896DCB4")
+        else()
+            set(d76_addr_ctrl          "08A2B534")
+            set(d76_addr_beacon1       "0894889C")
+            set(d76_addr_beacon1_inner "089488A8")
+            set(d76_addr_beacon2       "0893C944")
+            set(d76_addr_cam_char      "08A12EAC")
+            set(d76_addr_cam_yaw_init  "08A13FA0")
+            set(d76_addr_cam_yaw       "08A13F88")
+            set(d76_addr_cam_pitch     "08A10690")
+            set(d76_addr_cam_axis      "08A10718")
+            set(d76_addr_cam_axis_ret  "08A10728")
+            set(d76_addr_mainloop      "08A39080")
+            set(d76_addr_mainloop_ret  "08A39088")
+            set(d76_addr_mainloop_tgt  "08A91DE4")
+            set(d76_addr_proplod       "0896EB14")
+            set(d76_addr_peddist       "08881374")
+            set(d76_addr_pedinit       "0896DCD8")
+        endif()
+
+        # Feed Driver '76's PS2 controller struct with raw mouse /
         # gamepad right-stick camera floats and dedicated BUTTON_LEFT_THUMB horn.
-        d76_unit_for_addr(0x08A2B534 d76_ctrl_uid)
+        d76_unit_for_addr(0x${d76_addr_ctrl} d76_ctrl_uid)
         d76_load_unit("${d76_ctrl_uid}")
         set(u68_hdr "#include <limits>")
-        set(u68_anchor "L_08A2B534:\n    d76_gpr[2] = (d76_gpr[18] | 0u);")
+        set(u68_anchor "L_${d76_addr_ctrl}:\n    d76_gpr[2] = (d76_gpr[18] | 0u);")
         string(FIND "${d76_patched_unit_${d76_ctrl_uid}}" "${u68_anchor}" u68_pos)
         if(u68_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find controller update hook L_08A2B534 in generated_unit_${d76_ctrl_uid}.cpp")
+            message(FATAL_ERROR "Cannot find controller update hook L_${d76_addr_ctrl} in generated_unit_${d76_ctrl_uid}.cpp")
         endif()
         string(REPLACE "${u68_hdr}"
             "${u68_hdr}\n#include <algorithm>\nnamespace vcs { int vcs_camera_axis_x() noexcept; int vcs_camera_axis_y() noexcept; bool d76_horn_down() noexcept; bool d76_veh_reload_down() noexcept; }"
             d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
-        string(REPLACE "${u68_anchor}" [=[L_08A2B534:
+        string(REPLACE "${u68_anchor}" "L_${d76_addr_ctrl}:
     {
         const std::uint8_t d76_horn_val = vcs::d76_horn_down() ? 255u : 0u;
         aot_mem.aot_store8(d76_gpr[17] + 128u, d76_horn_val);
@@ -1093,42 +1142,40 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
         aot_mem.aot_store32(d76_gpr[17] + 76u, d76_rxb);
         aot_mem.aot_store32(d76_gpr[17] + 80u, d76_ryb);
     }
-    d76_gpr[2] = (d76_gpr[18] | 0u);]=]
+    d76_gpr[2] = (d76_gpr[18] | 0u);"
             d76_patched_unit_${d76_ctrl_uid} "${d76_patched_unit_${d76_ctrl_uid}}")
 
         # Make the yellow objective indicator circle / marker pulse timers
-        # (L_0894889C and L_0893C944) frame-rate independent: both add a fixed
-        # 0.1f per rendered frame assuming 30 FPS PSP, causing rapid flickering
-        # at 150-400 FPS in Unlimited mode.
-        d76_unit_for_addr(0x0894889C d76_beacon1_uid)
+        # frame-rate independent: both add a fixed 0.1f per rendered frame
+        # assuming 30 FPS PSP, causing rapid flickering at 150-400 FPS.
+        d76_unit_for_addr(0x${d76_addr_beacon1} d76_beacon1_uid)
         d76_load_unit("${d76_beacon1_uid}")
-        set(beacon1_anchor "L_089488A8:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[6]);")
+        set(beacon1_anchor "L_${d76_addr_beacon1_inner}:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[6]);")
         string(FIND "${d76_patched_unit_${d76_beacon1_uid}}" "${beacon1_anchor}" b1_pos)
         if(b1_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find objective marker pulse anchor L_089488A8 in generated_unit_${d76_beacon1_uid}.cpp")
+            message(FATAL_ERROR "Cannot find objective marker pulse anchor L_${d76_addr_beacon1_inner} in generated_unit_${d76_beacon1_uid}.cpp")
         endif()
         string(REPLACE "#include <limits>" "#include <limits>\nnamespace vcs { float d76_realtime_step_30hz(float) noexcept; }"
             d76_patched_unit_${d76_beacon1_uid} "${d76_patched_unit_${d76_beacon1_uid}}")
         string(REPLACE "${beacon1_anchor}"
-            "L_089488A8:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[6]));"
+            "L_${d76_addr_beacon1_inner}:\n    d76_fpr[13] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[4] + static_cast<std::uint32_t>(56)));\n    d76_gpr[6] = (d76_gpr[6] | 52429u);\n    d76_fpr[12] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[6]));"
             d76_patched_unit_${d76_beacon1_uid} "${d76_patched_unit_${d76_beacon1_uid}}")
 
-        d76_unit_for_addr(0x0893C944 d76_beacon2_uid)
+        d76_unit_for_addr(0x${d76_addr_beacon2} d76_beacon2_uid)
         d76_load_unit("${d76_beacon2_uid}")
-        set(beacon2_anchor "L_0893C944:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[4]);")
+        set(beacon2_anchor "L_${d76_addr_beacon2}:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[4]);")
         string(FIND "${d76_patched_unit_${d76_beacon2_uid}}" "${beacon2_anchor}" b2_pos)
         if(b2_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find marker pulse anchor L_0893C944 in generated_unit_${d76_beacon2_uid}.cpp")
+            message(FATAL_ERROR "Cannot find marker pulse anchor L_${d76_addr_beacon2} in generated_unit_${d76_beacon2_uid}.cpp")
         endif()
         string(REPLACE "#include <limits>" "#include <limits>\nnamespace vcs { float d76_realtime_step_30hz(float) noexcept; }"
             d76_patched_unit_${d76_beacon2_uid} "${d76_patched_unit_${d76_beacon2_uid}}")
         string(REPLACE "${beacon2_anchor}"
-            "L_0893C944:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[4]));"
+            "L_${d76_addr_beacon2}:\n    d76_gpr[4] = (15820u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(12)));\n    d76_gpr[4] = (d76_gpr[4] | 52429u);\n    d76_fpr[13] = vcs::d76_realtime_step_30hz(__builtin_bit_cast(float, d76_gpr[4]));"
             d76_patched_unit_${d76_beacon2_uid} "${d76_patched_unit_${d76_beacon2_uid}}")
 
-        # Direct mouse & right-stick camera look for both on-foot (CCharacterCamera::Update
-        # at L_08A12EAC) and in-vehicle chase/bonnet cameras (CChaseCamera_LookAround at
-        # L_08A13FA0/L_08A13F88 and CChaseCamera pitch at L_08A10690/L_08A10718).
+        # Direct mouse & right-stick camera look for both on-foot (CCharacterCamera::Update)
+        # and in-vehicle chase/bonnet cameras (CChaseCamera_LookAround and CChaseCamera pitch).
         set(d76_cam_decls "namespace vcs { void d76_apply_character_camera(float &, float &, float &, float &) noexcept; void d76_reset_vehicle_camera() noexcept; std::uint32_t d76_update_vehicle_camera_yaw(std::uint32_t) noexcept; float d76_vehicle_camera_pitch() noexcept; }")
         macro(d76_ensure_cam_decls uid)
             string(FIND "${d76_patched_unit_${uid}}" "d76_apply_character_camera" _d76_has_decl)
@@ -1138,56 +1185,56 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
             endif()
         endmacro()
 
-        d76_unit_for_addr(0x08A12EAC d76_cam_char_uid)
+        d76_unit_for_addr(0x${d76_addr_cam_char} d76_cam_char_uid)
         d76_load_unit("${d76_cam_char_uid}")
         d76_ensure_cam_decls("${d76_cam_char_uid}")
-        set(u65_char_anchor "L_08A12EAC:\n    { const float fs = d76_fpr[26];")
+        set(u65_char_anchor "L_${d76_addr_cam_char}:\n    { const float fs = d76_fpr[26];")
         string(FIND "${d76_patched_unit_${d76_cam_char_uid}}" "${u65_char_anchor}" u65_pos)
         if(u65_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find camera hook L_08A12EAC in generated_unit_${d76_cam_char_uid}.cpp")
+            message(FATAL_ERROR "Cannot find camera hook L_${d76_addr_cam_char} in generated_unit_${d76_cam_char_uid}.cpp")
         endif()
-        string(REPLACE "${u65_char_anchor}" [=[L_08A12EAC:
+        string(REPLACE "${u65_char_anchor}" "L_${d76_addr_cam_char}:
     {
         float d76_curr_pitch = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + 192u));
         vcs::d76_apply_character_camera(d76_fpr[13], d76_fpr[14], d76_fpr[15], d76_curr_pitch);
         aot_mem.aot_store32(d76_gpr[16] + 196u, __builtin_bit_cast(std::uint32_t, d76_fpr[15]));
         aot_mem.aot_store32(d76_gpr[16] + 192u, __builtin_bit_cast(std::uint32_t, d76_curr_pitch));
     }
-    { const float fs = d76_fpr[26];]=]
+    { const float fs = d76_fpr[26];"
             d76_patched_unit_${d76_cam_char_uid} "${d76_patched_unit_${d76_cam_char_uid}}")
 
-        d76_unit_for_addr(0x08A13FA0 d76_cam_yaw_uid)
+        d76_unit_for_addr(0x${d76_addr_cam_yaw_init} d76_cam_yaw_uid)
         d76_load_unit("${d76_cam_yaw_uid}")
         d76_ensure_cam_decls("${d76_cam_yaw_uid}")
-        set(u65_veh_init_anchor "L_08A13FA0:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));")
-        set(u65_veh_yaw_anchor "L_08A13F88:\n    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));")
+        set(u65_veh_init_anchor "L_${d76_addr_cam_yaw_init}:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));")
+        set(u65_veh_yaw_anchor "L_${d76_addr_cam_yaw}:\n    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));")
         foreach(needle IN ITEMS "${u65_veh_init_anchor}" "${u65_veh_yaw_anchor}")
             string(FIND "${d76_patched_unit_${d76_cam_yaw_uid}}" "${needle}" u65_pos)
             if(u65_pos EQUAL -1)
                 message(FATAL_ERROR "Cannot find camera hook in generated_unit_${d76_cam_yaw_uid}.cpp: ${needle}")
             endif()
         endforeach()
-        string(REPLACE "${u65_veh_init_anchor}" [=[L_08A13FA0:
+        string(REPLACE "${u65_veh_init_anchor}" "L_${d76_addr_cam_yaw_init}:
     vcs::d76_reset_vehicle_camera();
-    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));]=]
+    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-16));"
             d76_patched_unit_${d76_cam_yaw_uid} "${d76_patched_unit_${d76_cam_yaw_uid}}")
-        string(REPLACE "${u65_veh_yaw_anchor}" [=[L_08A13F88:
+        string(REPLACE "${u65_veh_yaw_anchor}" "L_${d76_addr_cam_yaw}:
     d76_gpr[2] = vcs::d76_update_vehicle_camera_yaw(d76_gpr[2]);
-    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));]=]
+    d76_fpr[20] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[29] + static_cast<std::uint32_t>(28)));"
             d76_patched_unit_${d76_cam_yaw_uid} "${d76_patched_unit_${d76_cam_yaw_uid}}")
 
-        d76_unit_for_addr(0x08A10690 d76_cam_pitch_uid)
+        d76_unit_for_addr(0x${d76_addr_cam_pitch} d76_cam_pitch_uid)
         d76_load_unit("${d76_cam_pitch_uid}")
         d76_ensure_cam_decls("${d76_cam_pitch_uid}")
-        set(u65_veh_pitch_anchor "L_08A10690:\n    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);")
-        set(u65_veh_axis_anchor "L_08A10718:\n    d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));\n    d76_gpr[4] = (d76_gpr[23] | 0u);\n    d76_gpr[31] = (0x08A10728u);\n    d76_gpr[5] = (d76_gpr[19] | 0u);")
+        set(u65_veh_pitch_anchor "L_${d76_addr_cam_pitch}:\n    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);")
+        set(u65_veh_axis_anchor "L_${d76_addr_cam_axis}:\n    d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));\n    d76_gpr[4] = (d76_gpr[23] | 0u);\n    d76_gpr[31] = (0x${d76_addr_cam_axis_ret}u);\n    d76_gpr[5] = (d76_gpr[19] | 0u);")
         foreach(needle IN ITEMS "${u65_veh_pitch_anchor}" "${u65_veh_axis_anchor}")
             string(FIND "${d76_patched_unit_${d76_cam_pitch_uid}}" "${needle}" u65_pos)
             if(u65_pos EQUAL -1)
                 message(FATAL_ERROR "Cannot find camera hook in generated_unit_${d76_cam_pitch_uid}.cpp: ${needle}")
             endif()
         endforeach()
-        string(REPLACE "${u65_veh_pitch_anchor}" [=[L_08A10690:
+        string(REPLACE "${u65_veh_pitch_anchor}" "L_${d76_addr_cam_pitch}:
     {
         const float d76_vp = vcs::d76_vehicle_camera_pitch();
         if (d76_vp != 0.0f) {
@@ -1195,70 +1242,70 @@ bool d76_try_service_ge_async_before_block(psprecomp::Runtime &rt, psprecomp::Al
             aot_mem.aot_store32(d76_gpr[29] + 164u, __builtin_bit_cast(std::uint32_t, d76_orig_p + d76_vp));
         }
     }
-    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);]=]
+    { const std::uint32_t vfpu_address = d76_gpr[2] + static_cast<std::uint32_t>(0);"
             d76_patched_unit_${d76_cam_pitch_uid} "${d76_patched_unit_${d76_cam_pitch_uid}}")
-        string(REPLACE "${u65_veh_axis_anchor}" [=[L_08A10718:
+        string(REPLACE "${u65_veh_axis_anchor}" "L_${d76_addr_cam_axis}:
     d76_gpr[23] = (d76_gpr[29] + static_cast<std::uint32_t>(688));
     d76_gpr[4] = (d76_gpr[23] | 0u);
-    d76_gpr[31] = (0x08A10728u);
-    d76_gpr[5] = (vcs::d76_vehicle_camera_pitch() != 0.0f) ? (d76_gpr[29] + 288u) : (d76_gpr[19] | 0u);]=]
+    d76_gpr[31] = (0x${d76_addr_cam_axis_ret}u);
+    d76_gpr[5] = (vcs::d76_vehicle_camera_pitch() != 0.0f) ? (d76_gpr[29] + 288u) : (d76_gpr[19] | 0u);"
             d76_patched_unit_${d76_cam_pitch_uid} "${d76_patched_unit_${d76_cam_pitch_uid}}")
 
-        # Driver '76 main loop timer poll (L_08A39080): inline virtual_time_us
+        # Driver '76 main loop timer poll: inline virtual_time_us
         # read (avoiding ~2.3M full AOT stack unwinds to sceKernelGetSystemTimeWide)
         # and cleanly fast-forward idle VBlank busy-wait spins (~1,300/frame in
         # driving & cutscenes) while respecting every thread wakeup & VBlank subintr.
-        d76_unit_for_addr(0x08A39080 d76_mainloop_uid)
+        d76_unit_for_addr(0x${d76_addr_mainloop} d76_mainloop_uid)
         d76_load_unit("${d76_mainloop_uid}")
-        set(ml_anchor "L_08A39080:\n    d76_gpr[31] = (0x08A39088u);\n    // nop\n    if (rt.invoke_chained_direct<&recomp_unit_0653_entry, 653u, 186u, 0x08A91DE4u>(ctx, &aot_mem) && ctx.pc == 0x08A39088u) goto L_08A39088;\n    return;")
-        string(FIND "${d76_patched_unit_${d76_mainloop_uid}}" "${ml_anchor}" ml_pos)
-        if(ml_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find main loop hook L_08A39080 in generated_unit_${d76_mainloop_uid}.cpp")
+        set(ml_regex "L_${d76_addr_mainloop}:\n    d76_gpr\\[31\\] = \\(0x${d76_addr_mainloop_ret}u\\);\n    // nop\n    if \\(rt\\.invoke_chained_direct<[^>]+, 0x${d76_addr_mainloop_tgt}u>\\(ctx, &aot_mem\\) && ctx\\.pc == 0x${d76_addr_mainloop_ret}u\\) goto L_${d76_addr_mainloop_ret};\n    return;")
+        string(REGEX MATCH "${ml_regex}" ml_matched "${d76_patched_unit_${d76_mainloop_uid}}")
+        if(ml_matched STREQUAL "")
+            message(FATAL_ERROR "Cannot find main loop hook L_${d76_addr_mainloop} (target 0x${d76_addr_mainloop_tgt}) in generated_unit_${d76_mainloop_uid}.cpp")
         endif()
         string(REPLACE "#include <limits>"
             "#include <limits>\nnamespace vcs { bool d76_main_loop_tick(psprecomp::Runtime &rt, psprecomp::AllegrexContext &ctx) noexcept; }"
             d76_patched_unit_${d76_mainloop_uid} "${d76_patched_unit_${d76_mainloop_uid}}")
-        string(REPLACE "${ml_anchor}" [=[L_08A39080:
-    d76_gpr[31] = (0x08A39088u);
-    if (vcs::d76_main_loop_tick(rt, ctx)) goto L_08A39088;
-    return;]=]
+        string(REPLACE "${ml_matched}" "L_${d76_addr_mainloop}:
+    d76_gpr[31] = (0x${d76_addr_mainloop_ret}u);
+    if (vcs::d76_main_loop_tick(rt, ctx)) goto L_${d76_addr_mainloop_ret};
+    return;"
             d76_patched_unit_${d76_mainloop_uid} "${d76_patched_unit_${d76_mainloop_uid}}")
 
-        # Extend small prop/curb draw distance (L_0896EB14) so railings/curbs stay loaded
+        # Extend small prop/curb draw distance so railings/curbs stay loaded
         # down avenues instead of culling at ~35-45m and popping twice close to the camera.
-        d76_unit_for_addr(0x0896EB14 d76_proplod_uid)
+        d76_unit_for_addr(0x${d76_addr_proplod} d76_proplod_uid)
         d76_load_unit("${d76_proplod_uid}")
-        set(uproplod_from "L_0896EB14:\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(140)));\n    d76_fpr[22] = d76_fpr[22] / d76_fpr[12];")
+        set(uproplod_from "L_${d76_addr_proplod}:\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(140)));\n    d76_fpr[22] = d76_fpr[22] / d76_fpr[12];")
         string(FIND "${d76_patched_unit_${d76_proplod_uid}}" "${uproplod_from}" uproplod_pos)
         if(uproplod_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find L_0896EB14 prop draw_limit in unit ${d76_proplod_uid}")
+            message(FATAL_ERROR "Cannot find L_${d76_addr_proplod} prop draw_limit in unit ${d76_proplod_uid}")
         endif()
         string(REPLACE "${uproplod_from}"
-            "L_0896EB14:\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(140)));\n    d76_fpr[22] = d76_fpr[22] / d76_fpr[12];\n    if (d76_fpr[22] > 0.0f && d76_fpr[22] < 120.0f) d76_fpr[22] = 120.0f;"
+            "L_${d76_addr_proplod}:\n    d76_fpr[12] = __builtin_bit_cast(float, aot_mem.aot_load32(d76_gpr[16] + static_cast<std::uint32_t>(140)));\n    d76_fpr[22] = d76_fpr[22] / d76_fpr[12];\n    if (d76_fpr[22] > 0.0f && d76_fpr[22] < 120.0f) d76_fpr[22] = 120.0f;"
             d76_patched_unit_${d76_proplod_uid} "${d76_patched_unit_${d76_proplod_uid}}")
 
         # Raise pedestrian spawn/ping radii while driving (66m/78m -> 130m/142m) so
         # pedestrians populate sidewalks far ahead along avenues.
-        d76_unit_for_addr(0x08881374 d76_peddist_uid)
+        d76_unit_for_addr(0x${d76_addr_peddist} d76_peddist_uid)
         d76_load_unit("${d76_peddist_uid}")
-        set(upeddist_from "L_08881374:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-288));\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(268), d76_gpr[17]);\n    d76_gpr[17] = (d76_gpr[5] | 0u);\n    d76_gpr[5] = (17028u << 16u);")
+        set(upeddist_from "L_${d76_addr_peddist}:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-288));\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(268), d76_gpr[17]);\n    d76_gpr[17] = (d76_gpr[5] | 0u);\n    d76_gpr[5] = (17028u << 16u);")
         string(FIND "${d76_patched_unit_${d76_peddist_uid}}" "${upeddist_from}" upeddist_pos)
         if(upeddist_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find L_08881374 ped ping base radius in unit ${d76_peddist_uid}")
+            message(FATAL_ERROR "Cannot find L_${d76_addr_peddist} ped ping base radius in unit ${d76_peddist_uid}")
         endif()
         string(REPLACE "${upeddist_from}"
-            "L_08881374:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-288));\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(268), d76_gpr[17]);\n    d76_gpr[17] = (d76_gpr[5] | 0u);\n    d76_gpr[5] = (17154u << 16u);"
+            "L_${d76_addr_peddist}:\n    d76_gpr[29] = (d76_gpr[29] + static_cast<std::uint32_t>(-288));\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(268), d76_gpr[17]);\n    d76_gpr[17] = (d76_gpr[5] | 0u);\n    d76_gpr[5] = (17154u << 16u);"
             d76_patched_unit_${d76_peddist_uid} "${d76_patched_unit_${d76_peddist_uid}}")
 
-        d76_unit_for_addr(0x0896DCD8 d76_pedinit_uid)
+        d76_unit_for_addr(0x${d76_addr_pedinit} d76_pedinit_uid)
         d76_load_unit("${d76_pedinit_uid}")
-        set(upedinit_from "L_0896DCD8:\n    d76_gpr[4] = (d76_gpr[2] | 0u);\n    d76_gpr[2] = (17224u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[5] = (aot_mem.aot_load32(d76_gpr[19] + static_cast<std::uint32_t>(8)));\n    d76_gpr[2] = (17234u << 16u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[3] = (0u | 4u);\n    d76_gpr[2] = (17000u << 16u);\n    d76_gpr[12] = (0u | 2u);\n    d76_fpr[14] = __builtin_bit_cast(float, d76_gpr[2]);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(0), d76_gpr[3]);\n    d76_gpr[13] = (0u | 5u);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(4), d76_gpr[12]);\n    d76_gpr[2] = (17036u << 16u);")
+        set(upedinit_from "L_${d76_addr_pedinit}:\n    d76_gpr[4] = (d76_gpr[2] | 0u);\n    d76_gpr[2] = (17224u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[5] = (aot_mem.aot_load32(d76_gpr[19] + static_cast<std::uint32_t>(8)));\n    d76_gpr[2] = (17234u << 16u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[3] = (0u | 4u);\n    d76_gpr[2] = (17000u << 16u);\n    d76_gpr[12] = (0u | 2u);\n    d76_fpr[14] = __builtin_bit_cast(float, d76_gpr[2]);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(0), d76_gpr[3]);\n    d76_gpr[13] = (0u | 5u);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(4), d76_gpr[12]);\n    d76_gpr[2] = (17036u << 16u);")
         string(FIND "${d76_patched_unit_${d76_pedinit_uid}}" "${upedinit_from}" upedinit_pos)
         if(upedinit_pos EQUAL -1)
-            message(FATAL_ERROR "Cannot find L_0896DCD8 ped init radii in unit ${d76_pedinit_uid}")
+            message(FATAL_ERROR "Cannot find L_${d76_addr_pedinit} ped init radii in unit ${d76_pedinit_uid}")
         endif()
         string(REPLACE "${upedinit_from}"
-            "L_0896DCD8:\n    d76_gpr[4] = (d76_gpr[2] | 0u);\n    d76_gpr[2] = (17224u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[5] = (aot_mem.aot_load32(d76_gpr[19] + static_cast<std::uint32_t>(8)));\n    d76_gpr[2] = (17234u << 16u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[3] = (0u | 4u);\n    d76_gpr[2] = (17154u << 16u);\n    d76_gpr[12] = (0u | 2u);\n    d76_fpr[14] = __builtin_bit_cast(float, d76_gpr[2]);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(0), d76_gpr[3]);\n    d76_gpr[13] = (0u | 5u);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(4), d76_gpr[12]);\n    d76_gpr[2] = (17168u << 16u);"
+            "L_${d76_addr_pedinit}:\n    d76_gpr[4] = (d76_gpr[2] | 0u);\n    d76_gpr[2] = (17224u << 16u);\n    d76_fpr[12] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[5] = (aot_mem.aot_load32(d76_gpr[19] + static_cast<std::uint32_t>(8)));\n    d76_gpr[2] = (17234u << 16u);\n    d76_fpr[13] = __builtin_bit_cast(float, d76_gpr[2]);\n    d76_gpr[3] = (0u | 4u);\n    d76_gpr[2] = (17154u << 16u);\n    d76_gpr[12] = (0u | 2u);\n    d76_fpr[14] = __builtin_bit_cast(float, d76_gpr[2]);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(0), d76_gpr[3]);\n    d76_gpr[13] = (0u | 5u);\n    aot_mem.aot_store32(d76_gpr[29] + static_cast<std::uint32_t>(4), d76_gpr[12]);\n    d76_gpr[2] = (17168u << 16u);"
             d76_patched_unit_${d76_pedinit_uid} "${d76_patched_unit_${d76_pedinit_uid}}")
 
         foreach(uid IN LISTS d76_patched_unit_ids)

@@ -10,22 +10,24 @@
       Driver 76 ReLifted.exe    (opens the shared library or the portable launcher)
       relifted.game.json
       data\
-        driver76.exe            (DirectX 12 native game runtime)
+        driver76.exe            (DirectX 12 native game runtime - Europe ULES-00740)
+        driver76_usa.exe        (DirectX 12 native game runtime - USA ULUS-10235, when built)
         PSPNative.ini
         ProperShaders.ini
         gamecontrollerdb.txt
         avcodec/avformat/avutil/swresample/swscale/SDL3 + MSVC CRT DLLs
         profiles\ULES00740.json
+        profiles\ULUS10235.json
         THIRD_PARTY_NOTICES.md, COPYING.LGPLv2.1, SDL3-LICENSE.txt, CLOUDWORKS_ATTRIBUTION.md
 
   Zero copyrighted disc files, movies, audio tracks, saves, or batch scripts are
-  included: players launch Driver 76 ReLifted.exe and select their own ULES-00740
-  PSP ISO on first launch.
+  included: players launch Driver 76 ReLifted.exe and select their own supported
+  PSP ISO (Europe ULES-00740 or USA ULUS-10235 v1.01) on first launch.
 #>
 param(
     [string]$RepoRoot = '',
     [string]$OutputDir = '',
-    [string]$Version = '0.2.1',
+    [string]$Version = '0.2.2',
     [switch]$StageOnly,
     [switch]$GameOnly
 )
@@ -79,6 +81,7 @@ function Find-MsvcCrtRedistDir {
 
 $binSrc      = Join-Path $RepoRoot 'build\native\bin'
 $runtimeExe  = Join-Path $binSrc 'PSPNative.exe'
+$usaRuntimeExe = Join-Path $RepoRoot 'build\usa\native\bin\PSPNative.exe'
 $launcherExe = Join-Path $RepoRoot 'build\launcher\Driver 76 ReLifted.exe'
 
 if (-not (Test-Path -LiteralPath $runtimeExe)) {
@@ -105,6 +108,9 @@ Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $appRoot 'Driver 76 
 
 # 2. Core game runtime + open-source DLLs, configs, and notices inside data\.
 Copy-Item -LiteralPath $runtimeExe -Destination (Join-Path $dataDir 'driver76.exe') -Force
+if (Test-Path -LiteralPath $usaRuntimeExe) {
+    Copy-Item -LiteralPath $usaRuntimeExe -Destination (Join-Path $dataDir 'driver76_usa.exe') -Force
+}
 
 $dataCopyPatterns = @(
     'PSPNative.ini',
@@ -151,7 +157,9 @@ if ($crtDir) {
     Write-Warning 'MSVC CRT redistributable folder was not found; target PCs may need the VC++ x64 Redistributable.'
 }
 
-Copy-Item -LiteralPath (Join-Path $RepoRoot 'profiles\ULES00740.json') -Destination (Join-Path $profDir 'ULES00740.json') -Force
+foreach ($prof in (Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'profiles') -File -Filter '*.json')) {
+    Copy-Item -LiteralPath $prof.FullName -Destination (Join-Path $profDir $prof.Name) -Force
+}
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $dataDir 'THIRD_PARTY_NOTICES.md') -Force
 
 . (Join-Path $PSScriptRoot 'launcher_release.ps1')

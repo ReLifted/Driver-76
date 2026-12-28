@@ -159,15 +159,36 @@ int main() {
     assert(lreloaded.language == "es" && lreloaded.profile_name == "Ray76" &&
            lreloaded.active_save_slot == "hard-mode");
 
-    // 3. Parse the real ULES00740.json profile if present next to repo root.
-    const auto prof_path = std::filesystem::current_path() / "profiles" / "ULES00740.json";
+    // 3. Parse the real ULES00740.json and ULUS10235.json profiles if present next to repo root.
+    const auto prof_dir = std::filesystem::current_path() / "profiles";
+    const auto prof_path = prof_dir / "ULES00740.json";
     if (std::filesystem::is_regular_file(prof_path)) {
         d76::DiscProfile prof;
         std::string err;
         assert(d76::load_disc_profile(prof_path, prof, err));
         assert(prof.id == "ULES00740");
         assert(prof.version == "1.01");
+        assert(prof.region == "Europe");
+        assert(prof.movies_expected == 52);
+        assert(prof.audio_expected == 161);
         assert(prof.files.size() == 15);
+
+        std::vector<d76::DiscProfile> all_profs;
+        assert(d76::load_disc_profiles(prof_dir, all_profs, err));
+        assert(all_profs.size() >= 2);
+        bool saw_eu = false, saw_us = false;
+        for (const auto &p : all_profs) {
+            if (p.id == "ULES00740") saw_eu = true;
+            if (p.id == "ULUS10235") {
+                saw_us = true;
+                assert(p.version == "1.01");
+                assert(p.region == "USA");
+                assert(p.movies_expected == 34);
+                assert(p.audio_expected == 123);
+                assert(p.files.size() == 15);
+            }
+        }
+        assert(saw_eu && saw_us);
     }
 
     // 4. End-to-end synthetic ISO + ALL.PSP extraction (PMF movie + ATRAC3 audio).
@@ -238,6 +259,28 @@ int main() {
         const auto st = d76::inspect_disc_data(data_dir, synth, true);
         assert(st.files_present == 1 && st.files_expected == 1);
         assert(st.movies_present == 1 && st.audio_present == 1);
+        assert(st.ready);
+
+        // Multi-profile auto-detection and stale media cleanup.
+        d76::DiscProfile other{};
+        other.id = "OTHER0001";
+        other.version = "1.00";
+        other.region = "Other";
+        other.iso_size = iso_bytes.size() + 1024u;
+        other.iso_sha256 = std::string(64, '0');
+        other.boot = "PSP_GAME/SYSDIR/BOOT.BIN";
+        other.files.push_back({"PSP_GAME/SYSDIR/BOOT.BIN", 0, 16, std::string(64, '0')});
+
+        const auto multi_dir = tmp / "data_multi";
+        std::filesystem::create_directories(multi_dir / "movies", ec);
+        { std::ofstream stale(multi_dir / "movies" / "999999.pmf", std::ios::binary); stale << "stale"; }
+        d76::DiscProfile matched{};
+        assert(d76::extract_iso_to_data_multi(iso_path, multi_dir, {other, synth}, &matched, nullptr, err));
+        assert(matched.id == "TEST00001");
+        assert(!std::filesystem::exists(multi_dir / "movies" / "999999.pmf"));
+        d76::DiscProfile detected{};
+        const auto mst = d76::inspect_installed_disc(multi_dir, {other, synth}, &detected, true);
+        assert(mst.ready && detected.id == "TEST00001");
 
         // Corrupt ISO should be rejected by SHA-256 verification.
         synth.iso_sha256[0] = (synth.iso_sha256[0] == 'a') ? 'b' : 'a';
@@ -293,6 +336,19 @@ int main() {
         // Delete custom slot cleanly.
         assert(d76::delete_save_slot(bin_dir, dup.id, err));
         assert(!std::filesystem::exists(dup.path));
+
+        // Verify USA (ULUS10235*) save directories are also detected and duplicated.
+        const auto us_bin = tmp / "bin_slots_usa";
+        std::filesystem::create_directories(us_bin / "SAVEDATA" / "ULUS10235001", ec);
+        {
+            std::ofstream sf(us_bin / "SAVEDATA" / "ULUS10235001" / "00000000.000", std::ios::binary);
+            sf << "usa-save-data-567890";
+        }
+        auto us_slots = d76::list_save_slots(us_bin, "Ray");
+        assert(us_slots.size() == 1 && us_slots[0].has_save);
+        d76::SaveSlot us_dup{};
+        assert(d76::duplicate_save_slot(us_bin, us_slots[0], "USA Backup", us_dup, err));
+        assert(us_dup.has_save && std::filesystem::is_regular_file(us_dup.path / "ULUS10235001" / "00000000.000"));
     }
 
     // 6. Local achievements: save parsing, progression milestones, monotonic persistence,
@@ -393,6 +449,19 @@ int main() {
         assert(newly.size() == d76::kAchievementCount);
         assert(end_store.unlocked_count() == d76::kAchievementCount);
         assert(std::filesystem::is_regular_file(end_root / "achievements.ini"));
+
+        // Also verify USA save prefix (ULUS10235*) syncs achievements identically.
+        const auto us_ach_root = tmp / "ach_usa_endgame";
+        std::filesystem::create_directories(us_ach_root / "ULUS10235001", ec);
+        {
+            std::ofstream sf(us_ach_root / "ULUS10235001" / "00000000.000", std::ios::binary);
+            sf.write(reinterpret_cast<const char *>(endgame.data()), static_cast<std::streamsize>(endgame.size()));
+        }
+        d76::AchievementStore us_store{};
+        d76::SaveProgress us_latest{};
+        newly.clear();
+        assert(d76::sync_achievements_for_save_root(us_ach_root, us_store, us_latest, &newly));
+        assert(us_latest.valid && us_store.unlocked_count() == d76::kAchievementCount);
 
         // Duplicating a save slot must also copy its achievements.ini.
         const auto dup_bin = tmp / "dup_ach_bin";

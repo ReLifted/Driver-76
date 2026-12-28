@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <unordered_set>
 
 namespace d76 {
 namespace {
@@ -278,136 +279,41 @@ std::size_t count_files_with_ext(const std::filesystem::path &dir, const char *e
     return count;
 }
 
-} // namespace
-
-bool load_disc_profile(const std::filesystem::path &json_path, DiscProfile &out, std::string &error) {
-    std::ifstream in(json_path, std::ios::binary);
-    if (!in) {
-        error = "Could not open disc profile: " + json_path.string();
-        return false;
-    }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    JsonCursor cur{text, 0};
-    out = DiscProfile{};
-
-    if (!cur.consume('{')) {
-        error = "Invalid JSON disc profile.";
-        return false;
-    }
-    while (!cur.consume('}')) {
-        std::string key;
-        if (!cur.parse_string(key) || !cur.consume(':')) {
-            error = "Malformed key in disc profile.";
-            return false;
-        }
-        if (key == "id") {
-            if (!cur.parse_string(out.id)) return false;
-        } else if (key == "version") {
-            if (!cur.parse_string(out.version)) return false;
-        } else if (key == "iso_size") {
-            if (!cur.parse_u64(out.iso_size)) return false;
-        } else if (key == "iso_sha256") {
-            if (!cur.parse_string(out.iso_sha256)) return false;
-        } else if (key == "boot") {
-            if (!cur.parse_string(out.boot)) return false;
-        } else if (key == "files") {
-            if (!cur.consume('{')) return false;
-            while (!cur.consume('}')) {
-                DiscFileEntry entry;
-                if (!cur.parse_string(entry.relative_path) || !cur.consume(':') || !cur.consume('{')) {
-                    error = "Malformed file entry in disc profile.";
-                    return false;
-                }
-                while (!cur.consume('}')) {
-                    std::string fkey;
-                    if (!cur.parse_string(fkey) || !cur.consume(':')) return false;
-                    if (fkey == "lba") {
-                        if (!cur.parse_u64(entry.lba)) return false;
-                    } else if (fkey == "size") {
-                        if (!cur.parse_u64(entry.size)) return false;
-                    } else if (fkey == "sha256") {
-                        if (!cur.parse_string(entry.sha256)) return false;
-                    } else {
-                        if (!cur.skip_value()) return false;
-                    }
-                    cur.consume(',');
-                }
-                out.files.push_back(std::move(entry));
-                cur.consume(',');
-            }
-        } else {
-            if (!cur.skip_value()) return false;
-        }
-        cur.consume(',');
-    }
-
-    if (out.id.empty() || out.iso_size == 0 || out.iso_sha256.size() != 64 || out.files.empty()) {
-        error = "Disc profile is missing required fields.";
-        return false;
-    }
-    return true;
+std::string format_profile_label(const DiscProfile &p) {
+    std::string s = p.id + " v" + p.version;
+    if (!p.region.empty()) s += " (" + p.region + ")";
+    return s;
 }
 
-DiscStatus inspect_disc_data(const std::filesystem::path &data_dir,
-                             const DiscProfile &profile,
-                             bool verify_hashes) {
-    DiscStatus st{};
-    st.files_expected = profile.files.size();
-    const auto disc_dir = data_dir / "disc";
-    std::error_code ec;
-
-    for (const auto &f : profile.files) {
-        const auto p = disc_dir / std::filesystem::path(f.relative_path);
-        if (!std::filesystem::is_regular_file(p, ec)) continue;
-        if (std::filesystem::file_size(p, ec) != f.size) continue;
-        if (verify_hashes && sha256_file(p) != f.sha256) continue;
-        ++st.files_present;
+std::string format_supported_list(const std::vector<DiscProfile> &profiles) {
+    std::string out;
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += format_profile_label(profiles[i]);
     }
-    st.movies_present = count_files_with_ext(data_dir / "movies", ".pmf");
-    st.audio_present = count_files_with_ext(data_dir / "audio", ".at3");
-    st.ready = (st.files_present == st.files_expected && st.movies_present >= 52 && st.audio_present >= 161);
-
-    if (st.ready) {
-        st.summary = profile.id + " v" + profile.version + " ready (" +
-                     std::to_string(st.files_present) + " disc files, " +
-                     std::to_string(st.movies_present) + " movies, " +
-                     std::to_string(st.audio_present) + " ATRAC3 tracks)";
-    } else if (st.files_present == 0) {
-        st.summary = "No game copy configured yet. Click 'Select ISO...' to import your European PSP ISO (" +
-                     profile.id + " v" + profile.version + ").";
-    } else {
-        st.summary = "Incomplete game data (" + std::to_string(st.files_present) + "/" +
-                     std::to_string(st.files_expected) + " files, " +
-                     std::to_string(st.movies_present) + "/52 movies, " +
-                     std::to_string(st.audio_present) + "/161 audio). Select your ISO to repair.";
-    }
-    return st;
+    return out;
 }
 
-bool extract_iso_to_data(const std::filesystem::path &iso_path,
-                         const std::filesystem::path &data_dir,
-                         const DiscProfile &profile,
-                         const ProgressCallback &progress,
-                         std::string &error) {
+std::size_t expected_movies_for(const DiscProfile &p) {
+    if (p.movies_expected > 0) return p.movies_expected;
+    if (p.id == "ULES00740") return 52u;
+    if (p.id == "ULUS10235") return 34u;
+    return 1u;
+}
+
+std::size_t expected_audio_for(const DiscProfile &p) {
+    if (p.audio_expected > 0) return p.audio_expected;
+    if (p.id == "ULES00740") return 161u;
+    if (p.id == "ULUS10235") return 123u;
+    return 1u;
+}
+
+bool extract_verified_iso_to_data(const std::filesystem::path &iso_path,
+                                  const std::filesystem::path &data_dir,
+                                  const DiscProfile &profile,
+                                  const ProgressCallback &progress,
+                                  std::string &error) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(iso_path, ec)) {
-        error = "Selected ISO file does not exist.";
-        return false;
-    }
-    const auto iso_len = std::filesystem::file_size(iso_path, ec);
-    if (iso_len != profile.iso_size) {
-        error = "ISO size mismatch. Expected " + std::to_string(profile.iso_size) +
-                " bytes (" + profile.id + " v" + profile.version + " Europe).";
-        return false;
-    }
-
-    if (progress) progress(2, "Verifying ISO SHA-256 (read-only)...");
-    const auto actual_sha = sha256_file(iso_path, progress, 2, 33, "Verifying ISO SHA-256...");
-    if (actual_sha != profile.iso_sha256) {
-        error = "ISO SHA-256 mismatch. Only Driver '76 Europe (" + profile.id + " v" + profile.version + ") is supported.";
-        return false;
-    }
-
     std::ifstream iso(iso_path, std::ios::binary);
     if (!iso) {
         error = "Could not open ISO for reading.";
@@ -485,6 +391,8 @@ bool extract_iso_to_data(const std::filesystem::path &iso_path,
 
     const auto movies_dir = data_dir / "movies";
     const auto audio_dir = data_dir / "audio";
+    std::unordered_set<std::string> expected_movies;
+    std::unordered_set<std::string> expected_audio;
     for (std::size_t i = 0; i < media.size(); ++i) {
         const auto &m = media[i];
         const int pct = 70 + static_cast<int>((i * 29u) / std::max<std::size_t>(1, media.size()));
@@ -492,14 +400,302 @@ bool extract_iso_to_data(const std::filesystem::path &iso_path,
             progress(pct, m.is_movie ? "Staging PMF movies (" + std::to_string(i + 1) + "/" + std::to_string(media.size()) + ")..."
                                      : "Staging ATRAC3 audio (" + std::to_string(i + 1) + "/" + std::to_string(media.size()) + ")...");
         }
-        const auto dst = m.is_movie
-            ? (movies_dir / (std::to_string(m.offset) + ".pmf"))
-            : (audio_dir / (std::to_string(m.offset) + ".at3"));
+        const std::string name = std::to_string(m.offset) + (m.is_movie ? ".pmf" : ".at3");
+        if (m.is_movie) expected_movies.insert(name);
+        else expected_audio.insert(name);
+        const auto dst = (m.is_movie ? movies_dir : audio_dir) / name;
         if (!copy_extent(archive, dst, m.offset, m.size, "", error)) return false;
     }
 
+    // Remove stale media from any previously imported region/disc.
+    auto prune_stale = [](const std::filesystem::path &dir, const char *ext,
+                          const std::unordered_set<std::string> &keep) {
+        std::error_code pec;
+        if (!std::filesystem::is_directory(dir, pec) || pec) return;
+        for (const auto &entry : std::filesystem::directory_iterator(dir, pec)) {
+            if (pec || !entry.is_regular_file(pec) || pec) continue;
+            if (entry.path().extension() != ext) continue;
+            if (keep.find(entry.path().filename().string()) == keep.end()) {
+                std::filesystem::remove(entry.path(), pec);
+                pec.clear();
+            }
+        }
+    };
+    prune_stale(movies_dir, ".pmf", expected_movies);
+    prune_stale(audio_dir, ".at3", expected_audio);
+
     if (progress) progress(100, "Game copy verified and ready to play.");
     return true;
+}
+
+} // namespace
+
+bool load_disc_profile(const std::filesystem::path &json_path, DiscProfile &out, std::string &error) {
+    std::ifstream in(json_path, std::ios::binary);
+    if (!in) {
+        error = "Could not open disc profile: " + json_path.string();
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    JsonCursor cur{text, 0};
+    out = DiscProfile{};
+
+    if (!cur.consume('{')) {
+        error = "Invalid JSON disc profile.";
+        return false;
+    }
+    while (!cur.consume('}')) {
+        std::string key;
+        if (!cur.parse_string(key) || !cur.consume(':')) {
+            error = "Malformed key in disc profile.";
+            return false;
+        }
+        if (key == "id") {
+            if (!cur.parse_string(out.id)) return false;
+        } else if (key == "version") {
+            if (!cur.parse_string(out.version)) return false;
+        } else if (key == "region") {
+            if (!cur.parse_string(out.region)) return false;
+        } else if (key == "iso_size") {
+            if (!cur.parse_u64(out.iso_size)) return false;
+        } else if (key == "iso_sha256") {
+            if (!cur.parse_string(out.iso_sha256)) return false;
+        } else if (key == "boot") {
+            if (!cur.parse_string(out.boot)) return false;
+        } else if (key == "movies") {
+            std::uint64_t val = 0;
+            if (!cur.parse_u64(val)) return false;
+            out.movies_expected = static_cast<std::size_t>(val);
+        } else if (key == "audio") {
+            std::uint64_t val = 0;
+            if (!cur.parse_u64(val)) return false;
+            out.audio_expected = static_cast<std::size_t>(val);
+        } else if (key == "files") {
+            if (!cur.consume('{')) return false;
+            while (!cur.consume('}')) {
+                DiscFileEntry entry;
+                if (!cur.parse_string(entry.relative_path) || !cur.consume(':') || !cur.consume('{')) {
+                    error = "Malformed file entry in disc profile.";
+                    return false;
+                }
+                while (!cur.consume('}')) {
+                    std::string fkey;
+                    if (!cur.parse_string(fkey) || !cur.consume(':')) return false;
+                    if (fkey == "lba") {
+                        if (!cur.parse_u64(entry.lba)) return false;
+                    } else if (fkey == "size") {
+                        if (!cur.parse_u64(entry.size)) return false;
+                    } else if (fkey == "sha256") {
+                        if (!cur.parse_string(entry.sha256)) return false;
+                    } else {
+                        if (!cur.skip_value()) return false;
+                    }
+                    cur.consume(',');
+                }
+                out.files.push_back(std::move(entry));
+                cur.consume(',');
+            }
+        } else {
+            if (!cur.skip_value()) return false;
+        }
+        cur.consume(',');
+    }
+
+    if (out.id.empty() || out.iso_size == 0 || out.iso_sha256.size() != 64 || out.files.empty()) {
+        error = "Disc profile is missing required fields.";
+        return false;
+    }
+    return true;
+}
+
+bool load_disc_profiles(const std::filesystem::path &profiles_dir,
+                        std::vector<DiscProfile> &out,
+                        std::string &error) {
+    out.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(profiles_dir, ec) || ec) {
+        error = "Disc profiles directory not found: " + profiles_dir.string();
+        return false;
+    }
+    std::vector<std::filesystem::path> json_files;
+    for (const auto &entry : std::filesystem::directory_iterator(profiles_dir, ec)) {
+        if (ec || !entry.is_regular_file(ec) || ec) continue;
+        if (entry.path().extension() == ".json") json_files.push_back(entry.path());
+    }
+    std::sort(json_files.begin(), json_files.end());
+    for (const auto &p : json_files) {
+        DiscProfile prof;
+        std::string perr;
+        if (!load_disc_profile(p, prof, perr)) {
+            error = perr;
+            return false;
+        }
+        out.push_back(std::move(prof));
+    }
+    if (out.empty()) {
+        error = "No disc profiles found in " + profiles_dir.string();
+        return false;
+    }
+    return true;
+}
+
+DiscStatus inspect_disc_data(const std::filesystem::path &data_dir,
+                             const DiscProfile &profile,
+                             bool verify_hashes) {
+    DiscStatus st{};
+    st.matched_id = profile.id;
+    st.matched_region = profile.region;
+    st.files_expected = profile.files.size();
+    const auto disc_dir = data_dir / "disc";
+    std::error_code ec;
+
+    for (const auto &f : profile.files) {
+        const auto p = disc_dir / std::filesystem::path(f.relative_path);
+        if (!std::filesystem::is_regular_file(p, ec)) continue;
+        if (std::filesystem::file_size(p, ec) != f.size) continue;
+        if (verify_hashes && sha256_file(p) != f.sha256) continue;
+        ++st.files_present;
+    }
+    const std::size_t req_movies = expected_movies_for(profile);
+    const std::size_t req_audio = expected_audio_for(profile);
+    st.movies_present = count_files_with_ext(data_dir / "movies", ".pmf");
+    st.audio_present = count_files_with_ext(data_dir / "audio", ".at3");
+    st.ready = (st.files_present == st.files_expected &&
+                st.movies_present >= req_movies &&
+                st.audio_present >= req_audio);
+
+    const std::string label = format_profile_label(profile);
+    if (st.ready) {
+        st.summary = label + " ready (" +
+                     std::to_string(st.files_present) + " disc files, " +
+                     std::to_string(st.movies_present) + " movies, " +
+                     std::to_string(st.audio_present) + " ATRAC3 tracks)";
+    } else if (st.files_present == 0) {
+        st.summary = "No game copy configured yet. Click 'Select ISO...' to import your PSP ISO (" +
+                     label + ").";
+    } else {
+        st.summary = "Incomplete game data (" + std::to_string(st.files_present) + "/" +
+                     std::to_string(st.files_expected) + " files, " +
+                     std::to_string(st.movies_present) + "/" + std::to_string(req_movies) + " movies, " +
+                     std::to_string(st.audio_present) + "/" + std::to_string(req_audio) + " audio). Select your ISO to repair.";
+    }
+    return st;
+}
+
+DiscStatus inspect_installed_disc(const std::filesystem::path &data_dir,
+                                  const std::vector<DiscProfile> &profiles,
+                                  DiscProfile *matched_profile,
+                                  bool verify_hashes) {
+    DiscStatus best{};
+    if (profiles.empty()) return best;
+
+    const auto disc_dir = data_dir / "disc";
+    std::error_code ec;
+    // Prefer the profile whose BOOT.BIN matches the extracted disc.
+    for (const auto &p : profiles) {
+        const auto boot_path = disc_dir / std::filesystem::path(p.boot);
+        if (!std::filesystem::is_regular_file(boot_path, ec) || ec) continue;
+        const auto boot_sz = std::filesystem::file_size(boot_path, ec);
+        if (ec) continue;
+        for (const auto &f : p.files) {
+            if (f.relative_path == p.boot && f.size == boot_sz) {
+                if (!verify_hashes || sha256_file(boot_path) == f.sha256) {
+                    if (matched_profile) *matched_profile = p;
+                    return inspect_disc_data(data_dir, p, verify_hashes);
+                }
+            }
+        }
+    }
+
+    // Fallback: pick whichever profile has the most matching files.
+    const DiscProfile *best_prof = &profiles.front();
+    best = inspect_disc_data(data_dir, profiles.front(), verify_hashes);
+    for (std::size_t i = 1; i < profiles.size(); ++i) {
+        DiscStatus st = inspect_disc_data(data_dir, profiles[i], verify_hashes);
+        if (st.ready || st.files_present > best.files_present) {
+            best = std::move(st);
+            best_prof = &profiles[i];
+        }
+    }
+    if (best.files_present == 0) {
+        best.matched_id.clear();
+        best.matched_region.clear();
+        best.summary = "No game copy configured yet. Select your Driver '76 PSP ISO (" +
+                       format_supported_list(profiles) + ").";
+    } else if (matched_profile) {
+        *matched_profile = *best_prof;
+    }
+    return best;
+}
+
+bool extract_iso_to_data(const std::filesystem::path &iso_path,
+                         const std::filesystem::path &data_dir,
+                         const DiscProfile &profile,
+                         const ProgressCallback &progress,
+                         std::string &error) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(iso_path, ec)) {
+        error = "Selected ISO file does not exist.";
+        return false;
+    }
+    const auto iso_len = std::filesystem::file_size(iso_path, ec);
+    if (iso_len != profile.iso_size) {
+        error = "ISO size mismatch. Expected " + std::to_string(profile.iso_size) +
+                " bytes (" + format_profile_label(profile) + ").";
+        return false;
+    }
+
+    if (progress) progress(2, "Verifying ISO SHA-256 (read-only)...");
+    const auto actual_sha = sha256_file(iso_path, progress, 2, 33, "Verifying ISO SHA-256...");
+    if (actual_sha != profile.iso_sha256) {
+        error = "ISO SHA-256 mismatch. Expected Driver '76 " + format_profile_label(profile) + ".";
+        return false;
+    }
+    return extract_verified_iso_to_data(iso_path, data_dir, profile, progress, error);
+}
+
+bool extract_iso_to_data_multi(const std::filesystem::path &iso_path,
+                               const std::filesystem::path &data_dir,
+                               const std::vector<DiscProfile> &profiles,
+                               DiscProfile *matched_profile,
+                               const ProgressCallback &progress,
+                               std::string &error) {
+    if (profiles.empty()) {
+        error = "No disc profiles are available.";
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(iso_path, ec)) {
+        error = "Selected ISO file does not exist.";
+        return false;
+    }
+    const auto iso_len = std::filesystem::file_size(iso_path, ec);
+    std::vector<const DiscProfile *> candidates;
+    for (const auto &p : profiles) {
+        if (p.iso_size == iso_len) candidates.push_back(&p);
+    }
+    if (candidates.empty()) {
+        error = "Unrecognized ISO size (" + std::to_string(iso_len) +
+                " bytes). Supported releases: " + format_supported_list(profiles) + ".";
+        return false;
+    }
+
+    if (progress) progress(2, "Verifying ISO SHA-256 (read-only)...");
+    const auto actual_sha = sha256_file(iso_path, progress, 2, 33, "Verifying ISO SHA-256...");
+    const DiscProfile *matched = nullptr;
+    for (const DiscProfile *p : candidates) {
+        if (p->iso_sha256 == actual_sha) {
+            matched = p;
+            break;
+        }
+    }
+    if (!matched) {
+        error = "ISO SHA-256 mismatch. Supported Driver '76 releases: " +
+                format_supported_list(profiles) + ".";
+        return false;
+    }
+    if (matched_profile) *matched_profile = *matched;
+    return extract_verified_iso_to_data(iso_path, data_dir, *matched, progress, error);
 }
 
 } // namespace d76

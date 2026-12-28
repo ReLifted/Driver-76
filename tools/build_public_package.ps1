@@ -11,7 +11,7 @@
 param(
     [string]$RepoRoot = '',
     [string]$OutputDir = '',
-    [string]$Version = '0.2.1'
+    [string]$Version = '0.2.2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,7 +102,7 @@ $manifest = [ordered]@{
     version                    = $Version
     git_commit                 = $gitCommit
     generated_utc              = (Get-Date).ToUniversalTime().ToString('o')
-    supported_disc             = 'ULES-00740 v1.01 (Europe)'
+    supported_disc             = 'ULES-00740 v1.01 (Europe), ULUS-10235 v1.01 (USA)'
     third_party_notices        = 'THIRD_PARTY_NOTICES.md'
     file_count                 = $selected.Count
     contains_game_assets       = $false

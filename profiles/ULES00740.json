@@ -1,10 +1,14 @@
 {
   "id": "ULES00740",
   "version": "1.01",
+  "region": "Europe",
   "iso_size": 1447624704,
   "iso_sha256": "d9cf23690bb03a92a440a484690cbe1f2b22dec56ee3b79d9dae8dca1fd4869f",
   "boot": "PSP_GAME/SYSDIR/BOOT.BIN",
   "load_base": "0x08804000",
+  "movies": 52,
+  "audio": 161,
+  "languages": ["en", "fr", "es", "de", "it"],
   "files": {
     "PSP_GAME/ICON0.PNG": {
       "lba": 25936,

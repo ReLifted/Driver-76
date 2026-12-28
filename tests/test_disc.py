@@ -98,3 +98,31 @@ class DiscTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), second)
         with self.assertRaises(ValueError):
             port.prepare_audio(self.iso, [("bad", 2048, 4096, b"RIFF".hex())], self.disc)
+
+    def test_bundled_profiles_include_eu_and_usa_and_detect_by_hash(self):
+        self.assertIn("ULES00740", port.PROFILES)
+        self.assertIn("ULUS10235", port.PROFILES)
+        for pid in ("ULES00740", "ULUS10235"):
+            prof = port.PROFILES[pid]
+            self.assertEqual(prof["version"], "1.01")
+            self.assertEqual(len(prof["files"]), 15)
+            self.assertIn(prof["boot"], prof["files"])
+
+        other_iso = self.root / "usa.iso"
+        other_data = bytes(2048) + b"usa-data"
+        other_iso.write_bytes(other_data)
+        other_prof = {
+            "id": "ULUS10235",
+            "version": "1.01",
+            "region": "USA",
+            "iso_size": len(other_data),
+            "iso_sha256": sha(other_data),
+            "boot": "dir/boot",
+            "files": {"dir/boot": {"lba": 1, "size": 8, "sha256": sha(b"usa-data")}},
+        }
+        pool = {"TEST": self.profile, "ULUS10235": other_prof}
+        matched = port.detect_profile(other_iso, pool)
+        self.assertEqual(matched["id"], "ULUS10235")
+        port.prepare(other_iso, self.disc, other_prof)
+        installed = port.detect_installed_profile(self.disc, pool)
+        self.assertEqual(installed["id"], "ULUS10235")

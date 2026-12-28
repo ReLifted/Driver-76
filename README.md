@@ -18,7 +18,7 @@
 
 ---
 
-**Driver ’76 ReLifted** uses [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) to translate the European PSP executable to C++20 ahead of time. The Windows build uses a native DirectX 12 renderer, SDL3 gamepad input, and FFmpeg for PMF video and ATRAC3 audio.
+**Driver ’76 ReLifted** uses [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp) to translate the PSP executable (Europe `ULES-00740` v1.01 or USA `ULUS-10235` v1.01) to C++20 ahead of time. The Windows build uses a native DirectX 12 renderer, SDL3 gamepad input, and FFmpeg for PMF video and ATRAC3 audio.
 
 > [!IMPORTANT]
 > The project supplies the source code and tools. You supply the game files. Gameplay and achievements work offline after import.
@@ -89,9 +89,9 @@ Actual performance depends on your hardware, settings, and scene.
 | **Native rendering** | DirectX 12 with internal resolutions up to 4K, FSR or DLSS upscaling, MSAA, SMAA, anisotropic filtering, VSync, and GPU selection. |
 | **Shared ReLifted Launcher** | Open Driver ’76 from ReLifted Launcher to manage graphics, control profiles (keyboard/mouse and gamepad), save slots, and language settings. |
 | **Customizable PC controls** | Mouse camera on foot and in vehicles, remappable keyboard controls, Xbox/PlayStation/generic gamepad support, and live-switching on-screen button prompts (PlayStation, Xbox/non-Sony, or Keyboard & Mouse). Select the original PSP layout or modern trigger controls. |
-| **Save slots and languages** | Separate playthroughs and support for English, Spanish, French, German, and Italian. |
+| **Save slots and languages** | Separate playthroughs and support for English, Spanish, French, German, and Italian (Europe) or English, French, and Spanish (USA). |
 | **Local achievements** | 18 offline achievements with in-game notifications and progress recognized from existing saves. |
-| **Disc verification** | The importer checks the ISO against the expected SHA-256 for the supported European release. |
+| **Disc verification** | The importer checks the ISO against the expected SHA-256 for supported Europe (`ULES-00740` v1.01) and USA (`ULUS-10235` v1.01) releases. |
 
 ---
 
@@ -101,7 +101,7 @@ Actual performance depends on your hardware, settings, and scene.
 
 1. Download the Windows x64 setup from [Releases](https://github.com/ReLifted/Driver-76/releases/latest). Setup registers the game with ReLifted Launcher. If .NET 10 Desktop Runtime x64 is missing, setup downloads it from Microsoft and asks permission to install it.
 2. Open **Driver 76 ReLifted.exe** or its shortcut to launch **ReLifted Launcher**.
-3. If your European `ULES-00740` v1.01 ISO has not been imported yet, select it when prompted during first-run setup, then click **Play**.
+3. If your PSP ISO (Europe `ULES-00740` v1.01 or USA `ULUS-10235` v1.01) has not been imported yet, select it when prompted during first-run setup, then click **Play**.
 
 ### Portable Windows build
 
@@ -120,7 +120,7 @@ run.cmd
 
 Release builds enable `/arch:AVX2` by default; pass `--no-avx2` (for example, `build.cmd --no-avx2`) on pre-Haswell CPUs without AVX2 support.
 
-To start the runtime directly, run `run.cmd --direct --profile-name "Driver" --language en`. Supported language codes are `en`, `es`, `fr`, `de`, and `it`.
+To start the runtime directly, run `run.cmd --direct --profile-name "Driver" --language en`. Supported language codes are `en`, `es`, `fr`, `de`, and `it` on Europe (`en`, `fr`, and `es` on USA).
 
 ---
 
@@ -187,13 +187,13 @@ Driver ’76 ReLifted adds 18 achievements for story progress, side jobs, collec
 
 ## Windows packages
 
-After building the game, use Inno Setup 6 (6.3 or later) and the launcher artifacts pinned in `tools/launcher-release.json`. Set `RELIFTED_LAUNCHER_DIR` to that release directory or use a sibling ReLifted Launcher checkout.
+After building the game, use Inno Setup 6 (6.3 or later) and the launcher artifacts pinned in `tools/launcher-release.json`. Set `RELIFTED_LAUNCHER_DIR` to that release directory or use a sibling ReLifted Launcher checkout. To bundle both Europe (`ULES-00740`) and USA (`ULUS-10235`) runtimes in a single package, also build the USA runtime into `build/usa/` via `build.cmd --iso "<usa.iso>" --build-name usa`.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Version 0.2.1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Version 0.2.2
 ```
 
-`build/release/` contains `Driver76-ReLifted-0.2.1-Setup.exe`, `Driver76-ReLifted-0.2.1-Windows-x64.zip` and their SHA-256 files. Pass `-PortableOnly` to skip the installer and the Inno Setup dependency.
+`build/release/` contains `Driver76-ReLifted-0.2.2-Setup.exe`, `Driver76-ReLifted-0.2.2-Windows-x64.zip` and their SHA-256 files. Pass `-PortableOnly` to skip the installer and the Inno Setup dependency.
 
 Install for the current Windows user or extract the entire ZIP into a separate directory. Open **Driver 76 ReLifted.exe**. Keep it beside `relifted.game.json` and `data/`. Setup registers the manifest and creates a shortcut to the shared launcher. Uninstalling preserves player data. The ZIP includes a fallback under `data/` for computers without a shared installation and requires .NET 10 Desktop Runtime x64.
 
@@ -215,7 +215,7 @@ The smoke tests use isolated directories for saves and settings.
 To test the Windows packages, use a Windows account with the shared launcher installed and no existing Driver ’76 installation. Close the launcher first. The test checks the ZIP and both checksums, then installs, repairs and uninstalls the game in a temporary directory to verify that saves and settings survive.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-game-release.ps1 -SetupPath build/release/Driver76-ReLifted-0.2.1-Setup.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-game-release.ps1 -SetupPath build/release/Driver76-ReLifted-0.2.2-Setup.exe
 ```
 
 ## Credits

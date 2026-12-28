@@ -1,4 +1,4 @@
-"""Local build and boot checks for the European PSP release of Driver '76."""
+"""Local build and boot checks for supported PSP releases of Driver '76."""
 import argparse
 import json
 import os
@@ -9,7 +9,10 @@ import subprocess
 import sys
 import tempfile
 
-from disc import BOOT, BUILD, DISC, PROFILE, ROOT, digest, index_disc, prepare, select_iso, verify_image
+from disc import (
+    BOOT, BUILD, DISC, PROFILE, PROFILES, ROOT,
+    detect_installed_profile, digest, index_disc, prepare, select_iso, verify_image,
+)
 
 
 BIN = BUILD / "native/bin"
@@ -19,6 +22,21 @@ LAUNCHER_EXE = LAUNCHER_DIR / "Driver 76 ReLifted.exe"
 RECOMP = ROOT / ".local/PSPRecomp"
 REMOTE = "https://github.com/batatinhafcbatatinha-pixel/PSPRecomp.git"
 REVISION = "73d344968e7767322c8fa0d3e5bf740e21541d19"
+
+
+def layout_paths(build_name=None):
+    base = BUILD / build_name if build_name else BUILD
+    disc_dir = base / "disc"
+    native_dir = base / "native"
+    bin_dir = native_dir / "bin"
+    return {
+        "base": base,
+        "disc": disc_dir,
+        "gen": base / "gen",
+        "native": native_dir,
+        "bin": bin_dir,
+        "exe": bin_dir / "PSPNative.exe",
+    }
 
 
 def execute(*args, **kwargs):
@@ -42,12 +60,13 @@ def get_framework():
         raise ValueError(f"Local PSPRecomp revision does not match {REVISION}")
 
 
-def compile_target(folder, jobs, targets, *options):
+def compile_target(folder, jobs, targets, *options, log_dir=BUILD):
     execute("cmake", "-S", RECOMP, "-B", folder, "-G", "Ninja",
             "-DCMAKE_BUILD_TYPE=Release", "-DPSPRECOMP_BUILD_TESTS=OFF",
             "-DPSPRECOMP_MSVC_MP_JOBS=1", *options)
     # Localized MSVC can print every included header. Keep the full log on disk.
-    log = BUILD / f"{folder.name}.log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = log_dir / f"{folder.name}.log"
     print(f"Building {', '.join(targets)} · {log}", flush=True)
     with log.open("wb") as output:
         result = subprocess.run(["cmake", "--build", folder, "--parallel", str(jobs),
@@ -145,25 +164,30 @@ def optimize_register_access(unit):
     return prefix + anchor + body
 
 
-def build(jobs, avx2=True):
+def build(jobs, avx2=True, profile=None, build_name=None):
     if not all(shutil.which(x) for x in ("git", "cmake", "ninja", "cl")):
         raise RuntimeError("Run build.cmd to load Visual Studio, CMake, and Ninja.")
+    paths = layout_paths(build_name)
+    paths["base"].mkdir(parents=True, exist_ok=True)
+    if profile is None:
+        profile = detect_installed_profile(paths["disc"])
+    boot = paths["disc"] / profile["boot"]
     get_framework()
     tools = BUILD / "tools"
     compile_target(tools, jobs, ["psp_recomp", "psp_analyze"], "-DPSPRECOMP_PROFILE=")
-    report = BUILD / "analysis.json"
-    base = PROFILE["load_base"]
-    execute(tools / "psp_analyze.exe", BOOT, report, base)
+    report = paths["base"] / "analysis.json"
+    base = profile["load_base"]
+    execute(tools / "psp_analyze.exe", boot, report, base)
     data = json.loads(report.read_text(encoding="utf-8"))
-    if (data["sha256"] != PROFILE["files"][PROFILE["boot"]]["sha256"]
+    if (data["sha256"] != profile["files"][profile["boot"]]["sha256"]
             or data["module"]["name"] != "DriverPSP" or data["relocations"]["invalid"]
             or data["relocations"]["unsupported"]):
         raise ValueError("PSP executable failed static analysis.")
-    generated = BUILD / "gen"
+    generated = paths["gen"]
     # Generate in isolation so a failed run cannot leave partial input for CMake.
-    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+    with tempfile.TemporaryDirectory(dir=paths["base"]) as tmp:
         new = Path(tmp) / "gen"
-        execute(tools / "psp_recomp.exe", BOOT, "--auto", new, base, "0x1000")
+        execute(tools / "psp_recomp.exe", boot, "--auto", new, base, "0x1000")
         if not (new / "generated_registry.cpp").is_file():
             raise ValueError("Failed to generate the recompiled function registry.")
         generated.mkdir(exist_ok=True)
@@ -180,13 +204,15 @@ def build(jobs, avx2=True):
     if not all((av / f"lib/{name}.lib").is_file() and list((av / "bin").glob(f"{name}-*.dll"))
                for name in ("avcodec", "avformat", "avutil", "swscale", "swresample")):
         execute(sys.executable, RECOMP / "tools/pspport/fetch_ffmpeg.py")
-    compile_target(BUILD / "native", jobs, ["PSPNative"], "-DPSPRECOMP_PROFILE=generic",
+    compile_target(paths["native"], jobs, ["PSPNative"], "-DPSPRECOMP_PROFILE=generic",
                    f"-DCMAKE_PROJECT_INCLUDE={(ROOT / 'cmake/Driver76.cmake').as_posix()}",
+                   f"-DDRIVER76_DISC_ID={profile['id']}",
                    "-DPSPRECOMP_GENERATED_OPT_LEVEL=2",
                    f"-DPSPRECOMP_NATIVE_AVX2={'ON' if avx2 else 'OFF'}",
-                   f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76")
+                   f"-DGENERIC_GENERATED_DIR={generated.as_posix()}", "-DGENERIC_TITLE=Driver 76",
+                   log_dir=paths["base"])
     build_launcher(jobs)
-    print(f"Build completed: {EXE}")
+    print(f"Build completed ({profile['id']}): {paths['exe']}")
     print(f"Launcher built:  {LAUNCHER_EXE}")
 
 
@@ -204,15 +230,16 @@ def build_launcher(jobs):
         raise RuntimeError(f"Launcher build failed. Check {log}")
 
 
-def check_install():
-    if not EXE.is_file():
+def check_install(build_name=None):
+    paths = layout_paths(build_name)
+    if not paths["exe"].is_file():
         raise ValueError("Run build.cmd first.")
-    if not BOOT.is_file() or digest(BOOT) != PROFILE["files"][PROFILE["boot"]]["sha256"]:
-        raise ValueError("BOOT.BIN does not match the compiled profile. Re-run prepare.")
-    for name, info in PROFILE["files"].items():
-        file = DISC / name
+    profile = detect_installed_profile(paths["disc"])
+    for name, info in profile["files"].items():
+        file = paths["disc"] / name
         if not file.is_file() or file.stat().st_size != info["size"]:
             raise ValueError(f"Missing or incomplete disc file: {name}")
+    return profile, paths
 
 
 def reached_vblank(output, code, target):
@@ -240,8 +267,8 @@ def check_frames(folder, output):
     return len(frames)
 
 
-def check_profile(work, name):
-    save = work / "SAVEDATA/ULES00740001/00000000.000"
+def check_profile(work, name, disc_id="ULES00740"):
+    save = work / f"SAVEDATA/{disc_id}001/00000000.000"
     if not save.is_file() or save.stat().st_size != 41312:
         raise ValueError("Disposable test profile was not saved completely.")
     with save.open("rb") as stream:
@@ -259,16 +286,20 @@ def check_gameplay(output):
         raise ValueError("Incomplete reads or open failures detected while loading the world.")
 
 
-def smoke(target, timeout, profile=False, gameplay=False, name="Player", language="en"):
-    check_install()
+def smoke(target, timeout, profile=False, gameplay=False, name="Player", language="en", build_name=None):
+    disc_profile, paths = check_install(build_name)
+    exe = paths["exe"]
+    bin_dir = paths["bin"]
+    disc_dir = paths["disc"]
+    boot = disc_dir / disc_profile["boot"]
     if gameplay:
         target = 4600
         timeout = max(timeout, 150)
     elif profile:
         target = 3450
-    run_dir = Path(tempfile.mkdtemp(prefix="boot-", dir=BUILD))
+    run_dir = Path(tempfile.mkdtemp(prefix="boot-", dir=paths["base"]))
     log = run_dir / "boot.log"
-    print(f"Headless check · {log}", flush=True)
+    print(f"Headless check ({disc_profile['id']}) · {log}", flush=True)
     env = {**os.environ, "PSPRECOMP_STOP_VBLANK": str(target), "PSPRECOMP_MPEG_DIAG": "1",
            "PSPRECOMP_ATRAC_DIAG": "1", "PSPRECOMP_IO_DIAG": "1", "PSPRECOMP_HLE_HISTOGRAM": "1",
            "PSPRECOMP_DX12_GE_READBACK": "1", "PSPRECOMP_GE_GPU_DUMP_DIR": str(run_dir),
@@ -294,7 +325,7 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Player", languag
     # Keep diagnostic settings and saved games separate from interactive play.
     with tempfile.TemporaryDirectory(dir=run_dir) as tmp:
         work = Path(tmp)
-        for item in [EXE, BIN / "ProperShaders.ini", *BIN.glob("*.dll")]:
+        for item in [exe, bin_dir / "ProperShaders.ini", *bin_dir.glob("*.dll")]:
             shutil.copyfile(item, work / item.name)
         (work / "PSPNative.ini").write_text(
             "[Display]\nEnabled=false\nFullscreen=false\nResolutionMode=PSP\n"
@@ -304,7 +335,7 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Player", languag
             "LogFile=PSPNative.log\nFlushEveryLine=true\n", encoding="ascii")
         try:
             with log.open("wb") as stream:
-                proc = subprocess.run([work / EXE.name, BOOT, DISC], cwd=work, env=env,
+                proc = subprocess.run([work / exe.name, boot, disc_dir], cwd=work, env=env,
                                       stdout=stream, stderr=subprocess.STDOUT, timeout=timeout,
                                       creationflags=subprocess.CREATE_NO_WINDOW)
         except subprocess.TimeoutExpired as error:
@@ -324,7 +355,7 @@ def smoke(target, timeout, profile=False, gameplay=False, name="Player", languag
             frames = check_frames(run_dir, output)
             print(f"Opening video decoded and {frames} distinct non-blank captures verified.")
         if profile or gameplay:
-            check_profile(work, name)
+            check_profile(work, name, disc_profile["id"])
             print("Disposable profile verified, including UTF-16LE name.")
         if gameplay:
             check_gameplay(output)
@@ -347,12 +378,16 @@ def main():
     parser.add_argument("--profile-name", default="Player",
                         help="Profile name supplied to the PSP on-screen keyboard.")
     parser.add_argument("--language", choices=["en", "es", "fr", "de", "it"], default="en",
-                        help="PSP system language for the European release (default: en).")
+                        help="PSP system language (default: en; USA supports en/fr/es).")
     parser.add_argument("--direct", action="store_true",
                         help="Launch PSPNative.exe directly instead of opening Driver 76 ReLifted.exe.")
     parser.add_argument("--no-avx2", action="store_true",
                         help="Disable /arch:AVX2 code generation for older pre-Haswell CPUs.")
+    parser.add_argument("--build-name", default=None,
+                        help="Optional subdirectory under build/ (e.g. 'usa') for an isolated edition build.")
     args = parser.parse_args()
+    if args.build_name and not re.fullmatch(r"[A-Za-z0-9_-]+", args.build_name):
+        parser.error("--build-name must contain only letters, digits, underscores, or hyphens.")
     if (args.test_profile or args.test_gameplay) and args.action != "smoke":
         parser.error("--test-profile and --test-gameplay require the smoke action.")
     if min(args.jobs, args.vblanks, args.timeout) < 1:
@@ -361,22 +396,25 @@ def main():
             not c.isprintable() or ord(c) > 0xffff for c in args.profile_name):
         parser.error("Use a profile name of 1 to 19 printable BMP characters.")
     if args.action == "verify":
-        verify_image(select_iso(args.iso), PROFILE)
+        verify_image(select_iso(args.iso))
     elif args.action in ("prepare", "build"):
-        prepare(select_iso(args.iso))
-        index_disc()
+        paths = layout_paths(args.build_name)
+        paths["base"].mkdir(parents=True, exist_ok=True)
+        matched = prepare(select_iso(args.iso), dest=paths["disc"])
+        index_disc(disc_dir=paths["disc"], build_dir=paths["base"])
         if args.action == "build":
-            build(args.jobs, avx2=not args.no_avx2)
+            build(args.jobs, avx2=not args.no_avx2, profile=matched, build_name=args.build_name)
     elif args.action == "smoke":
         smoke(args.vblanks, args.timeout, args.test_profile, args.test_gameplay,
-              args.profile_name.strip(), args.language)
+              args.profile_name.strip(), args.language, build_name=args.build_name)
     else:
-        check_install()
-        if not args.direct and LAUNCHER_EXE.is_file():
+        disc_profile, paths = check_install(args.build_name)
+        if not args.direct and not args.build_name and LAUNCHER_EXE.is_file():
             return subprocess.call([LAUNCHER_EXE], cwd=ROOT)
         env = {**os.environ, "DRIVER76_PROFILE_NAME": args.profile_name.strip(),
                "DRIVER76_LANGUAGE": args.language}
-        return subprocess.call([EXE, BOOT, DISC], cwd=BIN, env=env)
+        boot = paths["disc"] / disc_profile["boot"]
+        return subprocess.call([paths["exe"], boot, paths["disc"]], cwd=paths["bin"], env=env)
     return 0
 
 

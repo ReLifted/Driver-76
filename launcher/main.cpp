@@ -3,9 +3,9 @@
 // ReLifted Launcher is the sole launcher UI for Driver '76.
 // - Without --direct: opens ReLifted Launcher for this game manifest.
 // - With --direct: prepares runtime environment (save slot, language, profile,
-//   monitor, overlay) and launches PSPNative.exe / data\driver76.exe.
-//   If disc data is not yet imported, prompts for the ULES-00740 v1.01 ISO and
-//   extracts it directly without any legacy launcher window.
+//   monitor, overlay) and launches the region-matched runtime executable.
+//   If disc data is not yet imported, prompts for a supported PSP ISO
+//   (Europe ULES-00740 v1.01 or USA ULUS-10235 v1.01) and extracts it directly.
 
 #include "config.hpp"
 #include "disc_setup.hpp"
@@ -56,9 +56,11 @@ struct RuntimePaths {
     std::filesystem::path data_dir;      // holds disc/, movies/, audio/
     std::filesystem::path bin_dir;       // holds driver76.exe (or PSPNative.exe), PSPNative.ini, SAVEDATA/
     std::filesystem::path game_exe;
-    std::filesystem::path profile_json;
+    std::filesystem::path usa_game_exe;  // optional ULUS10235 runtime in packaged multi-region builds
+    std::filesystem::path profiles_dir;
     std::filesystem::path pspnative_ini;
     std::filesystem::path launcher_ini;
+    bool packaged_layout = false;
 };
 
 RuntimePaths resolve_runtime_paths() {
@@ -68,12 +70,17 @@ RuntimePaths resolve_runtime_paths() {
     // Layout 1 (portable & installed release): <root>\Driver 76 ReLifted.exe + <root>\data\driver76.exe
     const auto portable_data = p.root_dir / "data";
     const auto portable_exe  = portable_data / "driver76.exe";
+    const auto portable_usa  = portable_data / "driver76_usa.exe";
     const auto portable_alt  = portable_data / "PSPNative.exe";
-    if (std::filesystem::is_regular_file(portable_exe) || std::filesystem::is_regular_file(portable_alt)) {
+    if (std::filesystem::is_regular_file(portable_exe) ||
+        std::filesystem::is_regular_file(portable_usa) ||
+        std::filesystem::is_regular_file(portable_alt)) {
+        p.packaged_layout = true;
         p.data_dir = portable_data;
         p.bin_dir  = portable_data;
         p.game_exe = std::filesystem::is_regular_file(portable_exe) ? portable_exe : portable_alt;
-        p.profile_json = portable_data / "profiles" / "ULES00740.json";
+        if (std::filesystem::is_regular_file(portable_usa)) p.usa_game_exe = portable_usa;
+        p.profiles_dir  = portable_data / "profiles";
         p.pspnative_ini = portable_data / "PSPNative.ini";
         p.launcher_ini  = portable_data / "launcher.ini";
         return p;
@@ -82,16 +89,30 @@ RuntimePaths resolve_runtime_paths() {
     // Layout 2 (source repo development): <repo>\build\native\bin\PSPNative.exe + <repo>\build\disc\...
     auto repo = p.root_dir;
     for (int up = 0; up < 4; ++up) {
-        if (std::filesystem::is_regular_file(repo / "profiles" / "ULES00740.json")) break;
+        if (std::filesystem::is_directory(repo / "profiles")) break;
         if (repo.has_parent_path()) repo = repo.parent_path();
     }
     p.data_dir = repo / "build";
     p.bin_dir  = repo / "build" / "native" / "bin";
     p.game_exe = p.bin_dir / "PSPNative.exe";
-    p.profile_json = repo / "profiles" / "ULES00740.json";
+    const auto dev_usa = repo / "build" / "usa" / "native" / "bin" / "PSPNative.exe";
+    if (std::filesystem::is_regular_file(dev_usa)) p.usa_game_exe = dev_usa;
+    p.profiles_dir  = repo / "profiles";
     p.pspnative_ini = p.bin_dir / "PSPNative.ini";
     p.launcher_ini  = p.bin_dir / "launcher.ini";
     return p;
+}
+
+std::filesystem::path select_runtime_exe(const RuntimePaths &paths, const std::string &disc_id) {
+    if (disc_id == "ULUS10235") {
+        if (!paths.usa_game_exe.empty() && std::filesystem::is_regular_file(paths.usa_game_exe)) {
+            return paths.usa_game_exe;
+        }
+        // In source-repo dev builds, build\native\bin\PSPNative.exe is compiled directly from build\disc.
+        if (!paths.packaged_layout) return paths.game_exe;
+        return {};
+    }
+    return paths.game_exe;
 }
 
 const d76::SaveSlot *active_save_slot(const std::vector<d76::SaveSlot> &slots, const std::string &active_id) {
@@ -102,10 +123,13 @@ const d76::SaveSlot *active_save_slot(const std::vector<d76::SaveSlot> &slots, c
     return &slots.front();
 }
 
-bool prompt_and_import_iso(const RuntimePaths &paths, const d76::DiscProfile &profile, d76::DiscStatus &status) {
+bool prompt_and_import_iso(const RuntimePaths &paths,
+                           const std::vector<d76::DiscProfile> &profiles,
+                           d76::DiscProfile &matched_profile,
+                           d76::DiscStatus &status) {
     const int choice = MessageBoxW(
         nullptr,
-        L"Your Driver '76 European PSP ISO (ULES-00740 v1.01) has not been imported yet.\n\nSelect your ISO now?",
+        L"Your Driver '76 PSP ISO (Europe ULES-00740 v1.01 or USA ULUS-10235 v1.01) has not been imported yet.\n\nSelect your ISO now?",
         kAppTitle, MB_YESNO | MB_ICONINFORMATION);
     if (choice != IDYES) return false;
 
@@ -115,26 +139,30 @@ bool prompt_and_import_iso(const RuntimePaths &paths, const d76::DiscProfile &pr
     ofn.lpstrFilter = L"PSP Disc Image (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
-    ofn.lpstrTitle = L"Select Driver '76 (ULES-00740 v1.01 Europe) PSP ISO";
+    ofn.lpstrTitle = L"Select Driver '76 PSP ISO (Europe ULES-00740 or USA ULUS-10235 v1.01)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     if (!GetOpenFileNameW(&ofn)) return false;
 
     std::string err;
-    if (!d76::extract_iso_to_data(std::filesystem::path(file_buf), paths.data_dir, profile, nullptr, err)) {
+    if (!d76::extract_iso_to_data_multi(std::filesystem::path(file_buf), paths.data_dir, profiles,
+                                        &matched_profile, nullptr, err)) {
         const std::wstring msg = L"ISO verification / extraction failed:\n\n" + utf8_to_wide(err);
         MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
         return false;
     }
-    status = d76::inspect_disc_data(paths.data_dir, profile, false);
+    status = d76::inspect_disc_data(paths.data_dir, matched_profile, false);
     return status.ready;
 }
 
-bool launch_game_process(const RuntimePaths &paths, const d76::LauncherSettings &settings,
+bool launch_game_process(const RuntimePaths &paths, const std::string &disc_id,
+                         const d76::LauncherSettings &settings,
                          const std::vector<d76::SaveSlot> &slots, bool wait_for_game) {
-    if (!std::filesystem::is_regular_file(paths.game_exe)) {
-        MessageBoxW(nullptr,
-                    L"Game runtime executable (data\\driver76.exe) was not found.\nMake sure you extracted the full release folder.",
-                    kAppTitle, MB_OK | MB_ICONERROR);
+    const auto runtime_exe = select_runtime_exe(paths, disc_id);
+    if (runtime_exe.empty() || !std::filesystem::is_regular_file(runtime_exe)) {
+        const std::wstring msg = (disc_id == "ULUS10235")
+            ? L"The USA (ULUS-10235) runtime executable (data\\driver76_usa.exe) was not found.\nMake sure you extracted the full release folder."
+            : L"Game runtime executable (data\\driver76.exe) was not found.\nMake sure you extracted the full release folder.";
+        MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
         return false;
     }
 
@@ -162,12 +190,12 @@ bool launch_game_process(const RuntimePaths &paths, const d76::LauncherSettings 
         std::filesystem::remove(paths.bin_dir / "PSPNative_crash.txt", ec);
     }
 
-    std::wstring cmd = L"\"" + paths.game_exe.wstring() + L"\" \"" +
+    std::wstring cmd = L"\"" + runtime_exe.wstring() + L"\" \"" +
                        boot_bin.wstring() + L"\" \"" + disc_dir.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(paths.game_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+    if (!CreateProcessW(runtime_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                         0, nullptr, paths.bin_dir.c_str(), &si, &pi)) {
         MessageBoxW(nullptr, L"Failed to launch Driver '76 runtime.", kAppTitle, MB_OK | MB_ICONERROR);
         return false;
@@ -221,16 +249,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!override_profile.empty()) settings.profile_name = override_profile;
     if (!override_lang.empty()) settings.language = override_lang;
 
-    d76::DiscProfile profile;
+    std::vector<d76::DiscProfile> profiles;
+    d76::DiscProfile matched_profile;
     d76::DiscStatus disc_status;
     std::string profile_err;
-    if (d76::load_disc_profile(paths.profile_json, profile, profile_err)) {
-        disc_status = d76::inspect_disc_data(paths.data_dir, profile, false);
-        if (!disc_status.ready && !prompt_and_import_iso(paths, profile, disc_status)) {
+    if (d76::load_disc_profiles(paths.profiles_dir, profiles, profile_err)) {
+        disc_status = d76::inspect_installed_disc(paths.data_dir, profiles, &matched_profile, false);
+        if (!disc_status.ready && !prompt_and_import_iso(paths, profiles, matched_profile, disc_status)) {
             return 1;
         }
     }
 
     const auto slots = d76::list_save_slots(paths.bin_dir, settings.profile_name);
-    return launch_game_process(paths, settings, slots, wait_for_game) ? 0 : 1;
+    return launch_game_process(paths, matched_profile.id, settings, slots, wait_for_game) ? 0 : 1;
 }

@@ -4,10 +4,10 @@
 
 .DESCRIPTION
   Checks for (or installs via winget) Git, Python 3.10+, and Visual Studio x64
-  C++ Build Tools (with CMake and Ninja), prompts for your European PSP
-  Driver '76 ISO (ULES-00740 v1.01) if not already in game-files/, verifies the
-  disc image read-only, compiles the native DirectX 12 Windows x64 executable,
-  and launches the game.
+  C++ Build Tools (with CMake and Ninja), prompts for your PSP Driver '76 ISO
+  (Europe ULES-00740 v1.01 or USA ULUS-10235 v1.01) if not already in
+  game-files/, verifies the disc image read-only, compiles the native DirectX 12
+  Windows x64 executable, and launches the game.
 #>
 param(
     [string]$Iso = '',
@@ -136,7 +136,7 @@ function Install-ViaWinget([string]$Id, [string]$Label, [string[]]$ExtraArgs = @
 function Select-IsoDialog {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = "Select your Driver '76 PSP European ISO (ULES-00740 v1.01)"
+    $dialog.Title = "Select your Driver '76 PSP ISO (Europe ULES-00740 or USA ULUS-10235 v1.01)"
     $dialog.Filter = 'PSP Disc Images (*.iso)|*.iso|All files (*.*)|*.*'
     $dialog.CheckFileExists = $true
     $defaultDir = Join-Path $RepoRoot 'game-files'
@@ -187,7 +187,7 @@ if ($CheckToolsOnly) {
     exit 0
 }
 
-Write-Step "Locating Driver '76 ISO (ULES-00740 v1.01)"
+Write-Step "Locating Driver '76 ISO (Europe ULES-00740 or USA ULUS-10235 v1.01)"
 if (-not $Iso) {
     $gameFiles = Join-Path $RepoRoot 'game-files'
     if (Test-Path -LiteralPath $gameFiles) {
@@ -199,10 +199,10 @@ if (-not $Iso) {
     }
 }
 if (-not $Iso) {
-    Write-Host "   Select your own European PSP Driver '76 .iso file in the dialog..." -ForegroundColor White
+    Write-Host "   Select your own PSP Driver '76 .iso file in the dialog..." -ForegroundColor White
     $Iso = Select-IsoDialog
     if (-not $Iso) {
-        throw "No ISO selected. Place your ULES-00740 .iso in game-files/ or pass -Iso <path>."
+        throw "No ISO selected. Place your ULES-00740 or ULUS-10235 .iso in game-files/ or pass -Iso <path>."
     }
 }
 $Iso = (Resolve-Path -LiteralPath $Iso).Path

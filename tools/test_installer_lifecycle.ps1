@@ -54,6 +54,7 @@ try {
         'data\avcodec-61.dll',
         'data\vcruntime140.dll',
         'data\profiles\ULES00740.json',
+        'data\profiles\ULUS10235.json',
         'data\THIRD_PARTY_NOTICES.md'
     )
     foreach ($rel in $expected) {
@@ -99,7 +100,7 @@ try {
         Start-Sleep -Milliseconds 250
     }
 
-    foreach ($removed in @('relifted.game.json', 'data\driver76-logo.png', 'data\driver76.ico', 'Driver 76 ReLifted.exe', 'Uninstall.exe', 'data\driver76.exe', 'data\SDL3.dll', 'data\profiles\ULES00740.json')) {
+    foreach ($removed in @('relifted.game.json', 'data\driver76-logo.png', 'data\driver76.ico', 'Driver 76 ReLifted.exe', 'Uninstall.exe', 'data\driver76.exe', 'data\SDL3.dll', 'data\profiles\ULES00740.json', 'data\profiles\ULUS10235.json')) {
         $p = Join-Path $testDir $removed
         if (Test-Path -LiteralPath $p) { throw "Uninstall left behind file: $removed" }
     }

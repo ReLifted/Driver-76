@@ -100,16 +100,17 @@ class BootTests(unittest.TestCase):
     def test_profile_requires_the_entered_name_and_complete_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            save = path / "SAVEDATA/ULES00740001/00000000.000"
-            save.parent.mkdir(parents=True)
-            name = "Álex"
-            save.write_bytes(name.encode("utf-16le"))
-            with self.assertRaises(ValueError):
-                port.check_profile(path, name)
-            save.write_bytes(save.read_bytes().ljust(41312, b"\0"))
-            port.check_profile(path, name)
-            with self.assertRaises(ValueError):
-                port.check_profile(path, name[:-1])
+            for disc_id in ("ULES00740", "ULUS10235"):
+                save = path / f"SAVEDATA/{disc_id}001/00000000.000"
+                save.parent.mkdir(parents=True)
+                name = "Álex"
+                save.write_bytes(name.encode("utf-16le"))
+                with self.assertRaises(ValueError):
+                    port.check_profile(path, name, disc_id)
+                save.write_bytes(save.read_bytes().ljust(41312, b"\0"))
+                port.check_profile(path, name, disc_id)
+                with self.assertRaises(ValueError):
+                    port.check_profile(path, name[:-1], disc_id)
 
     def test_gameplay_requires_hw_draws_atrac_and_clean_reads(self):
         good = (

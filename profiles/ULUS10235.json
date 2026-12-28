@@ -1,0 +1,89 @@
+{
+  "id": "ULUS10235",
+  "version": "1.01",
+  "region": "USA",
+  "iso_size": 1109721088,
+  "iso_sha256": "6104fdba208444973393a30886670a92a59213e2cd3a3a6d9345f6630bb3dba1",
+  "boot": "PSP_GAME/SYSDIR/BOOT.BIN",
+  "load_base": "0x08804000",
+  "movies": 34,
+  "audio": 123,
+  "languages": ["en", "fr", "es"],
+  "files": {
+    "PSP_GAME/ICON0.PNG": {
+      "lba": 25936,
+      "size": 18998,
+      "sha256": "bc4290887d77c362d42cd9d8abb50d121299d67dd00acaff61cb53f7c3e240bd"
+    },
+    "PSP_GAME/ICON1.PMF": {
+      "lba": 25952,
+      "size": 90112,
+      "sha256": "65ab8b9b75745982e9173709de0efa62f5532594d326f831e7e430ea1c3cc9ce"
+    },
+    "PSP_GAME/PARAM.SFO": {
+      "lba": 26000,
+      "size": 472,
+      "sha256": "d808e2c2e9a4793ca584f645a00dbf655f9ae0fd5a0f7d15564d763a527e2985"
+    },
+    "PSP_GAME/PIC1.PNG": {
+      "lba": 26016,
+      "size": 215587,
+      "sha256": "7c0680a309ee5b5a05d09dddb49da763955fe1ea1b97886871efbaea477aa89b"
+    },
+    "PSP_GAME/SND0.AT3": {
+      "lba": 26128,
+      "size": 144528,
+      "sha256": "d08f24d2017cb19a510ffe30f70467ab44adc7f56cbf35dea17f276dc2b3ad0a"
+    },
+    "PSP_GAME/SYSDIR/BOOT.BIN": {
+      "lba": 23232,
+      "size": 5524680,
+      "sha256": "35bc907510e40e0904b2cdbcad42b7685f680ece587ddb2c519519daabe69fef"
+    },
+    "PSP_GAME/SYSDIR/EBOOT.BIN": {
+      "lba": 32,
+      "size": 5525024,
+      "sha256": "08cc7c1a07a22b1a23f301f2ba76d515c2261d4d8139b17e35c1ea6f6d593e96"
+    },
+    "PSP_GAME/USRDIR/ALL.PSP": {
+      "lba": 26208,
+      "size": 1035079680,
+      "sha256": "ac6d6b63804926b7d54027fedbe67cf3d620ea86524816b4167acfa93c697c8a"
+    },
+    "PSP_GAME/USRDIR/BOOTGSENG.BIN": {
+      "lba": 531648,
+      "size": 7237264,
+      "sha256": "9e7bca7cc2e2848748a4fe0f38d1260878313057195ff5eb126d1f5b82bad07f"
+    },
+    "PSP_GAME/USRDIR/BOOTMP.BIN": {
+      "lba": 535232,
+      "size": 6319188,
+      "sha256": "d5a13ad3e60bfcc0dd3c456b2b29695d9a17366f311562e6497b840036e862d8"
+    },
+    "PSP_GAME/USRDIR/D4GS.DAT": {
+      "lba": 538320,
+      "size": 7238080,
+      "sha256": "0c307d2cc09c375da05d815005653b3179ceb90d06516acc9bf975852b26c060"
+    },
+    "PSP_GAME/USRDIR/PRODCODE.TXT": {
+      "lba": 531632,
+      "size": 31,
+      "sha256": "020c8dcc2cc34685dda27a729eca857e12d27a4c91f0923e801d20ff36d9cf3c"
+    },
+    "PSP_GAME/USRDIR/PRX/MODULE/LIBPSMFPLAYER.PRX": {
+      "lba": 535184,
+      "size": 35792,
+      "sha256": "a8116df584e888a9bce27b5bc0e257e7547ebc3087128ce75d4819486a7d195c"
+    },
+    "PSP_GAME/USRDIR/PRX/MODULE/PSMF.PRX": {
+      "lba": 535216,
+      "size": 7456,
+      "sha256": "fdc495d8ae92d4040ded6d06828c9af2ede7997090a9a6e63bbace2c4b43f440"
+    },
+    "UMD_DATA.BIN": {
+      "lba": 29,
+      "size": 48,
+      "sha256": "8640c418bb3d051dca103169d3b1cfd006961611142c799dcfcd9d60524396ea"
+    }
+  }
+}
