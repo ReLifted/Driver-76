@@ -18,6 +18,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
+#include <cctype>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -134,11 +135,34 @@ bool prompt_and_import_iso(const RuntimePaths &paths,
     if (choice != IDYES) return false;
 
     wchar_t file_buf[MAX_PATH * 4]{};
+    std::wstring initial_dir;
+    {
+        wchar_t env_buf[4096]{};
+        const DWORD len = GetEnvironmentVariableW(L"RELIFTED_ROM_FOLDERS", env_buf,
+                                                  static_cast<DWORD>(std::size(env_buf)));
+        if (len > 0 && len < std::size(env_buf)) {
+            std::wstring list(env_buf, len);
+            std::size_t pos = 0;
+            while (pos < list.size()) {
+                const std::size_t sep = list.find(L';', pos);
+                const std::wstring dir = (sep == std::wstring::npos)
+                    ? list.substr(pos)
+                    : list.substr(pos, sep - pos);
+                if (!dir.empty() && std::filesystem::is_directory(dir)) {
+                    initial_dir = dir;
+                    break;
+                }
+                if (sep == std::wstring::npos) break;
+                pos = sep + 1;
+            }
+        }
+    }
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.lpstrFilter = L"PSP Disc Image (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+    ofn.lpstrInitialDir = initial_dir.empty() ? nullptr : initial_dir.c_str();
     ofn.lpstrTitle = L"Select Driver '76 PSP ISO (Europe ULES-00740 or USA ULUS-10235 v1.01)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
     if (!GetOpenFileNameW(&ofn)) return false;
@@ -209,7 +233,7 @@ bool launch_game_process(const RuntimePaths &paths, const std::string &disc_id,
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    const RuntimePaths paths = resolve_runtime_paths();
+    RuntimePaths paths = resolve_runtime_paths();
     const auto manifest_root = (paths.bin_dir == paths.root_dir / "data")
         ? paths.root_dir
         : paths.data_dir.parent_path();
@@ -220,6 +244,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool wait_for_game = false;
     std::string override_profile;
     std::string override_lang;
+    std::string override_edition;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--direct") {
@@ -230,9 +255,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             override_profile = wide_to_utf8(argv[++i]);
         } else if (arg == L"--language" && i + 1 < argc) {
             override_lang = wide_to_utf8(argv[++i]);
+        } else if (arg == L"--edition" && i + 1 < argc) {
+            override_edition = wide_to_utf8(argv[++i]);
         }
     }
     if (argv) LocalFree(argv);
+
+    if (!paths.packaged_layout && !override_edition.empty()) {
+        std::string lower_ed = override_edition;
+        for (char &c : lower_ed) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (lower_ed == "usa" || lower_ed == "ulus10235") {
+            const auto usa_data = paths.data_dir / "usa";
+            if (std::filesystem::is_directory(usa_data / "disc")) {
+                paths.data_dir = usa_data;
+            }
+        }
+    }
 
     if (!direct) {
         if (relifted::Open(manifest_root.wstring())) return 0;

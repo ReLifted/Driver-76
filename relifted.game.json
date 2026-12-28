@@ -15,17 +15,36 @@
   "targets": [
     {
       "id": "main",
-      "displayName": "Driver '76",
+      "displayName": "Europe (ULES-00740)",
       "executable": "build/launcher/Driver 76 ReLifted.exe",
       "workingDirectory": ".",
       "arguments": [
         "--direct",
-        "--wait-for-game"
+        "--wait-for-game",
+        "--edition",
+        "eur"
       ],
       "originalLauncherExecutable": "build/launcher/Driver 76 ReLifted.exe",
-      "originalLauncherArguments": ["--direct", "--wait-for-game"],
+      "originalLauncherArguments": ["--direct", "--wait-for-game", "--edition", "eur"],
       "requiredDataPaths": [
         "build/disc/PSP_GAME/SYSDIR/BOOT.BIN"
+      ]
+    },
+    {
+      "id": "usa",
+      "displayName": "USA (ULUS-10235)",
+      "executable": "build/launcher/Driver 76 ReLifted.exe",
+      "workingDirectory": ".",
+      "arguments": [
+        "--direct",
+        "--wait-for-game",
+        "--edition",
+        "usa"
+      ],
+      "originalLauncherExecutable": "build/launcher/Driver 76 ReLifted.exe",
+      "originalLauncherArguments": ["--direct", "--wait-for-game", "--edition", "usa"],
+      "requiredDataPaths": [
+        "build/usa/disc/PSP_GAME/SYSDIR/BOOT.BIN"
       ]
     }
   ],
